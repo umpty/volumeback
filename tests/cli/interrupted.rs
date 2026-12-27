@@ -247,3 +247,24 @@ fn a_way_back_whose_last_start_fails_can_go_on() {
     assert_eq!(answer.code, Some(0), "{answer:?}");
     assert_whole(&lab, &before, &answer);
 }
+
+#[test]
+fn a_request_to_stop_after_the_last_step_changes_nothing() {
+    if !has_docker() {
+        return;
+    }
+    let lab = Lab::start("late");
+    lab.compose_file(&Lab::plain("2"));
+    let output = lab
+        .shimmed(&lab.fast("update", &[]))
+        .env("TERM_AT_CALL", "volume inspect")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert!(!said.contains("could not be given back"), "{said}");
+    assert!(
+        !lab.leftovers().iter().any(|name| name.ends_with("-room")),
+        "{said}"
+    );
+}

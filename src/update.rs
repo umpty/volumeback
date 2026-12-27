@@ -348,6 +348,8 @@ fn work(
         &request.patience,
     )? {
         Verdict::Good(unchecked) => {
+            // From here on there is nothing left to stop.
+            docker.signals.be_firm();
             point.enter(Phase::Updated)?;
             // It is only room, and clean gives it back as well.
             if let Err(problem) = session.free_room(point) {

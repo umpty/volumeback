@@ -660,7 +660,7 @@ fn scales(point: &Point) -> Vec<String> {
 }
 
 /// A name for a tag, which may have 128 characters.
-fn shorten(app: &str) -> String {
+pub fn shorten(app: &str) -> String {
     app.chars().take(LONGEST_NAME).collect()
 }
 

@@ -38,6 +38,9 @@ case "$*" in
     ;;
   *"${RUN_BEFORE:-nothing at all}"*) sh -c "$RUN" ;;
 esac
+case "$*" in
+  *"${TERM_AT_CALL:-nothing at all}"*"-room") kill -TERM "$PPID" ;;
+esac
 "$REAL_DOCKER" "$@"
 code=$?
 if [ "$number" = "$KILL_AFTER" ]; then

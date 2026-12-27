@@ -31,10 +31,14 @@ starting the new version: web on app:3.0.0
 waiting until the new version runs
 the new version does not work: shop-web-1 keeps ending, last with exit code 1 after 2 min 0 s
 going back to the version and the data of 2026-12-28 14:02:11
+reading the copy of shop_data
 bringing back shop_data, 212 kB
 note: the other version is still asked for in /srv/shop/compose.yaml. Put app:1.0.0 back there before the next docker compose up
 shop is back on app:1.0.0 with the data of 2026-12-28 14:02:11. Down for 2 min 4 s.
+What was written in the 2 min 1 s since the new version was started is gone.
 ```
+
+It then names the file with the last output of the new version, for its owner only, because that may hold secrets.
 
 `shop` is the name of the Compose project. `volumeback list` shows all of them. Nothing has to be registered or configured.
 
@@ -85,7 +89,7 @@ The exit code is 0 when the new version runs, 1 when the old one runs with its d
 ### What to know
 
 - The application is down while its data is copied and read twice.
-- The copies are on the same disk. They are a way back, not a backup.
+- The copies are on the same disk. They are a way back, not a backup. During an update they need their size and 128 MB more.
 - What a container wrote outside every volume is lost with any update. A note says when there is such a file.
 - Files that are mounted read-only, such as a configuration, are not kept. Put the old one back yourself when you changed it.
 - After a failed version was fetched for a tag such as `latest`, the tag names the old image again on this machine. The next `docker compose pull` fetches the failed one again.

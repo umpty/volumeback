@@ -26,6 +26,13 @@ use crate::update::{
 
 const FILE: &str = "trial.json";
 
+/// How the names of the images of a trial begin. Two applications can be tried
+/// in the same second.
+fn image_prefix(point: &Point) -> String {
+    let app = crate::change::shorten(&point.record.app);
+    format!("volumeback/trial:{app}-{}-", point.record.id)
+}
+
 /// The project that a trial runs as.
 fn name_of(app: &str) -> String {
     format!("volumeback-try-{app}")
@@ -125,10 +132,7 @@ fn work(
     for (index, (service, image)) in images.iter().enumerate() {
         named.insert(
             service.clone(),
-            (
-                image.id.clone(),
-                format!("volumeback/trial:{}-{index}", point.record.id),
-            ),
+            (image.id.clone(), format!("{}{index}", image_prefix(point))),
         );
     }
     let images_by_service: BTreeMap<_, _> = named
@@ -682,7 +686,7 @@ pub fn clean(session: &Session, point: &Point) -> Outcome<()> {
         "{{.Repository}}:{{.Tag}}",
         "volumeback/trial",
     ])?;
-    let prefix = format!("volumeback/trial:{}-", point.record.id);
+    let prefix = image_prefix(point);
     for name in names.lines().filter(|name| name.starts_with(&prefix)) {
         docker.run(&["image", "rm", "--no-prune", name])?;
     }
@@ -716,6 +720,17 @@ mod tests {
             &["web".to_owned()],
         )?;
         Ok((model.0, dropped))
+    }
+
+    #[test]
+    fn trials_of_two_applications_share_no_name() {
+        let mut one = Point {
+            directory: "/nowhere".into(),
+            record: crate::state::tests::record(),
+        };
+        let first = image_prefix(&one);
+        one.record.app = "other".into();
+        assert_ne!(first, image_prefix(&one));
     }
 
     #[test]
