@@ -1,0 +1,35 @@
+---
+source: tests/cli/answers.rs
+expression: out
+---
+Try the new version on a copy of the data
+
+Usage: volumeback try [OPTIONS] <APPLICATION>
+
+Arguments:
+  <APPLICATION>  The name of the Compose project
+
+Options:
+      --copy <FOLDER>         A folder that the application writes to and that is copied too
+      --skip <FOLDER|VOLUME>  A folder or volume that is not copied
+      --file <FILE>           The Compose file, when it is not where the containers say it is
+      --previous <FILE>       The Compose file as it was, when more than the images has changed
+      --no-pull               Use the images that are on this machine and fetch none
+      --allow-major           Accept a database that does not start on the data of the old one
+      --timeout <TIME>        How long the application may take to run, such as 90s or 10m. Without
+                              it two minutes, or as long as its slowest health check needs
+      --settle <TIME>         How long a service without a health check has to stay up [default:
+                              10s]
+  -q, --quiet                 Print only results, notes and errors
+  -h, --help                  Print help
+
+The application is frozen while its data is copied, and then goes on. The new
+version is started on the copy, in networks without a way out, without published
+ports, and without the labels that proxies and schedulers look at. Afterwards
+the copy is removed.
+
+Services that use the network of the host, that are privileged or that control
+Docker cannot be kept apart like that, and are refused.
+
+Example:
+  volumeback try nextcloud

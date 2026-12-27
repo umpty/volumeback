@@ -1,0 +1,32 @@
+---
+source: tests/cli/answers.rs
+expression: out
+---
+Go back to the version and the data of before an update
+
+Usage: volumeback back [OPTIONS] <APPLICATION>
+
+Arguments:
+  <APPLICATION>  The name of the Compose project
+
+Options:
+      --to <COPY>       Go back to this copy. volumeback list <application> shows the names
+      --discard         Do not keep what was written since
+  -y, --yes             Go back without asking
+      --dry-run         Show what would come back
+      --timeout <TIME>  How long the application may take to run, such as 90s or 10m. Without it two
+                        minutes, or as long as its slowest health check needs
+      --settle <TIME>   How long a service without a health check has to stay up [default: 10s]
+  -q, --quiet           Print only results, notes and errors
+  -h, --help            Print help
+
+Goes back to the version and the data of before the last update. What was
+written since is copied first, so that this can be undone too: --to with the
+name that is shown at the end. The copy is compared with its digest before
+anything is replaced.
+
+After an interrupted run this command finishes or undoes that run.
+
+Examples:
+  volumeback back nextcloud --yes
+  volumeback back nextcloud --to 20261228-140211 --yes

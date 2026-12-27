@@ -1,0 +1,45 @@
+name: prove
+
+on:
+  pull_request:
+    types: [ready_for_review]
+  schedule:
+    - cron: "41 3 * * 3"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prove-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  prove:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        run:
+          - make prove FAULT=good_update
+          - make prove FAULT=before_a_command_of_a_bad
+          - make prove FAULT=during_a_command
+          - make prove FAULT=after_a_command_of_a_bad
+          - make prove FAULT=a_command_that_fails
+          - make prove FAULT=docker_that_stops
+          - make prove FAULT=a_request_to_stop
+          - make prove-databases
+          - make prove-full-disk
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: $RUN
+        env:
+          RUN: ${{ matrix.run }}
