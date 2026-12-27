@@ -26,6 +26,19 @@ pub struct Patience {
     pub check: Option<String>,
 }
 
+impl Patience {
+    /// The old version is known to work, so a short limit that was meant for
+    /// the new one does not count, and neither does the check for it.
+    #[must_use]
+    pub fn of_old_version(&self) -> Self {
+        Self {
+            limit: self.limit.filter(|limit| *limit > DEFAULT_WAIT),
+            settle: self.settle,
+            check: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     /// Everything runs. Names the services that have no health check.
@@ -243,6 +256,21 @@ mod tests {
             may_end: false,
         };
         assert_eq!(look(&was_unhealthy, &lenient, true), Look::Unchecked);
+    }
+
+    #[test]
+    fn a_short_limit_is_not_for_the_old_version() {
+        let of = |seconds| {
+            let patience = Patience {
+                limit: Some(Duration::from_secs(seconds)),
+                settle: Duration::from_secs(1),
+                check: Some("true".into()),
+            };
+            patience.of_old_version()
+        };
+        assert_eq!(of(5).limit, None);
+        assert_eq!(of(900).limit, Some(Duration::from_mins(15)));
+        assert_eq!(of(5).check, None);
     }
 
     #[test]

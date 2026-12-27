@@ -237,10 +237,7 @@ pub fn start_again(
     helper: &Helper,
     patience: &Patience,
 ) -> Outcome<Verdict> {
-    let patience = Patience {
-        check: None,
-        ..patience.clone()
-    };
+    let patience = patience.of_old_version();
     // A copy that filled the disk would keep Docker from starting anything.
     helper.stop()?;
     session.drop_copies(point)?;

@@ -49,6 +49,43 @@ fn goes_back_and_forth_without_losing_anything() {
     assert_eq!((lab.schema(), lab.image()), ("2".into(), image_id("2")));
     let later = docker(&["exec", &format!("{}-web-1", lab.name), "cat", "/data/later"]);
     assert_eq!(later, "later\n");
+
+    let listed = lab.run(&["list", &lab.name]);
+    assert!(
+        listed
+            .out
+            .contains(": volumeback-test/app:1, went back to it"),
+        "{listed:?}"
+    );
+    assert!(
+        listed
+            .out
+            .contains(": volumeback-test/app:2, went back to it"),
+        "{listed:?}"
+    );
+    assert!(
+        listed
+            .out
+            .contains(": volumeback-test/app:1, before going back"),
+        "{listed:?}"
+    );
+    let overview = lab.run(&["list"]);
+    let line = overview
+        .out
+        .lines()
+        .find(|line| line.starts_with(&lab.name))
+        .expect("a line");
+    assert!(line.contains("3 copies, "), "{line}");
+    let elsewhere = lab
+        .command(&["list"])
+        .env("XDG_STATE_HOME", lab.path("other"))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&elsewhere.stderr).into_owned();
+    assert!(
+        said.contains("whose record is gone: ") && said.contains(&lab.name),
+        "{said}"
+    );
 }
 
 #[test]

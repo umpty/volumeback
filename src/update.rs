@@ -516,10 +516,7 @@ fn undo(
                     u64::try_from(crate::state::now() - start).unwrap_or(0),
                 ))
             });
-            let patience = Patience {
-                check: None,
-                ..request.patience.clone()
-            };
+            let patience = request.patience.of_old_version();
             let ended = session
                 .read_copies(point, helper)
                 .and_then(|()| session.put_back(point, helper, true, &patience));
