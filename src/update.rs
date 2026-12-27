@@ -349,6 +349,10 @@ fn work(
     )? {
         Verdict::Good(unchecked) => {
             point.enter(Phase::Updated)?;
+            // It is only room, and clean gives it back as well.
+            if let Err(problem) = session.free_room(point) {
+                Talk::note(&format!("64 MB could not be given back: {problem}"));
+            }
             Ok(Done::Updated { lines, unchecked })
         }
         Verdict::Bad(reason) => Err(refused!("{reason}")),
@@ -516,7 +520,10 @@ fn undo(
                 check: None,
                 ..request.patience.clone()
             };
-            let verdict = match session.put_back(point, helper, true, &patience) {
+            let ended = session
+                .read_copies(point, helper)
+                .and_then(|()| session.put_back(point, helper, true, &patience));
+            let verdict = match ended {
                 Ok(verdict) => verdict,
                 Err(second) => return session.stranded(point, &second),
             };
@@ -634,6 +641,8 @@ fn warn_about_layers(session: &Session, app: &App) -> Outcome<()> {
                     || std::path::Path::new(&mount.destination).starts_with(path)
             })
         };
+        // Docker itself puts this one there.
+        let is_of_docker = |path: &str| path == "/sbin/docker-init";
         let files: Vec<_> = added
             .iter()
             .filter(|path| {
@@ -647,6 +656,7 @@ fn warn_about_layers(session: &Session, app: &App) -> Outcome<()> {
                     .is_none_or(|kind| kind != "pyc")
                     && !is_parent(path)
                     && !is_mounted(path)
+                    && !is_of_docker(path)
             })
             .collect();
         if let Some(first) = files.first() {

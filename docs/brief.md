@@ -83,7 +83,7 @@ One command installs and updates it on Linux and macOS, with the umpty installer
 - **Data that somebody wrote.** Going back right after a failure drops what the new version wrote, and says so with the time. Going back later, or after an interruption, needs `--yes` and first keeps the present state as a copy of its own.
 - **Which data.** Every volume that a container of the application can write to, also anonymous ones. A folder of the machine may hold a million photos, so for each one that can be written to `--copy` or `--skip` has to be said. A volume or folder that another container can write to is refused.
 - **The old configuration.** The Compose file may already name the new version. The hash that Compose put on the containers proves whether the file with the old images is what they were started with. When it is not, the update is refused, and `--previous` takes the old file. When another version of Compose started them the hash can differ by itself. Then environment, command, volumes and ports are compared, and a note says so.
-- **Room.** The copies have to fit with something to spare before the application is stopped.
+- **Room.** The copies have to fit with something to spare before the application is stopped. Each copy comes with 64 MB of reserved room, which is given back first when going back: on a disk that the new version filled Docker could not even make a container.
 - **Owners, modes, times, links, extended attributes, access lists and sparse files** are kept, and are part of the comparison, except whether a file is sparse and the label of SELinux.
 
 ## Deviations

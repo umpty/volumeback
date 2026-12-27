@@ -221,6 +221,9 @@ impl Session<'_> {
             let digest = helper.copy_and_compare(&copy.place, item(copy.kind), &copy.volume)?;
             point.record.copies[index].digest = Some(digest);
         }
+        let room = room_of(point);
+        self.create_volume(&room, &point.record.id)?;
+        helper.reserve(&room, choice::RESERVED_BYTES)?;
         point.save()?;
         point.enter(Phase::Copied)
     }
@@ -247,9 +250,7 @@ impl Session<'_> {
 
     /// Removes the copies and image names of a moment, and only those.
     pub fn forget(&self, point: &Point) -> Outcome<()> {
-        for copy in &point.record.copies {
-            self.remove_volume(&copy.volume, &point.record.id)?;
-        }
+        self.drop_copies(point)?;
         let app = App::read(self.docker, &self.app)?;
         for was in &point.record.was {
             if Image::find(self.docker, &was.kept)?.is_none() {
@@ -270,6 +271,20 @@ impl Session<'_> {
             self.docker.run(&arguments)?;
         }
         point.remove()
+    }
+
+    /// Gives the reserved room back. That needs none itself.
+    pub fn free_room(&self, point: &Point) -> Outcome<()> {
+        self.remove_volume(&room_of(point), &point.record.id)
+    }
+
+    /// Removes copies that nothing needs, because the data was not touched.
+    pub fn drop_copies(&self, point: &Point) -> Outcome<()> {
+        self.free_room(point)?;
+        for copy in &point.record.copies {
+            self.remove_volume(&copy.volume, &point.record.id)?;
+        }
+        Ok(())
     }
 
     fn remove_volume(&self, name: &str, id: &str) -> Outcome<()> {
@@ -360,6 +375,7 @@ impl Session<'_> {
         patience: &Patience,
     ) -> Outcome<Verdict> {
         self.docker.signals.be_firm();
+        self.free_room(point)?;
         let services: BTreeSet<_> = point
             .record
             .was
@@ -464,6 +480,7 @@ impl Session<'_> {
 
     /// Compares every copy with the digest of when it was made.
     pub fn read_copies(&self, point: &Point, helper: &Helper) -> Outcome<()> {
+        self.free_room(point)?;
         self.check_copies(point)?;
         for copy in &point.record.copies {
             self.docker
@@ -548,7 +565,7 @@ impl Session<'_> {
         let is_complete = !copies.is_empty() && copies.iter().all(|copy| copy.digest.is_some());
         let data = if is_complete {
             format!(
-                "The copy of its data of {} is complete. ",
+                "Its data of {} was copied and compared. ",
                 crate::text::moment(point.record.taken)
             )
         } else {
@@ -559,6 +576,11 @@ impl Session<'_> {
             self.app, self.app
         ))
     }
+}
+
+/// The volume that holds the reserved room of a moment.
+fn room_of(point: &Point) -> String {
+    format!("volumeback-{}-{}-room", point.record.app, point.record.id)
 }
 
 /// Where to look when an application is back in place and does not run well.

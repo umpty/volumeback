@@ -10,7 +10,10 @@ use crate::problem::{Outcome, Problem, refused};
 use crate::state::Spot;
 use crate::text::{list, quote, size};
 
-/// Room that has to be left after the copies, for logs and the journal.
+/// Room that is taken beside the copies and given back when going back. Docker
+/// cannot even start a container on a disk that the new version has filled.
+pub const RESERVED_BYTES: u64 = 64 << 20;
+/// Room that has to be left after that, for logs.
 const SPARE_BYTES: u64 = 64 << 20;
 const SPARE_SHARE: u64 = 50;
 const SPARE_INODES: u64 = 1000;
@@ -72,7 +75,7 @@ impl Selection {
     /// Refuses when the copies would not fit.
     pub fn check_room(&self) -> Outcome<()> {
         let bytes = self.bytes();
-        let needed = bytes + bytes / SPARE_SHARE + SPARE_BYTES;
+        let needed = bytes + bytes / SPARE_SHARE + RESERVED_BYTES + SPARE_BYTES;
         if self.room.bytes < needed {
             return Err(refused!(
                 "the copies need {} where Docker keeps its volumes, and {} is free",
@@ -424,9 +427,9 @@ mod tests {
             .check_room()
             .is_ok()
         };
-        assert!(with(200 << 20, None));
-        assert!(!with(150 << 20, None));
-        assert!(!with(200 << 20, Some(1000)));
-        assert!(with(200 << 20, Some(1010)));
+        assert!(with(300 << 20, None));
+        assert!(!with(220 << 20, None));
+        assert!(!with(300 << 20, Some(1000)));
+        assert!(with(300 << 20, Some(1010)));
     }
 }

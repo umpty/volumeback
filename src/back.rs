@@ -61,6 +61,15 @@ fn open_points(session: &Session) -> Outcome<Vec<(Point, Phase)>> {
     Ok(open)
 }
 
+/// Takes away what a run left that was killed after its last step.
+fn tidy(session: &Session) -> Outcome<()> {
+    session.remove_own_mark()?;
+    for point in session.store.points(&session.app)? {
+        session.free_room(&point)?;
+    }
+    Ok(())
+}
+
 fn is_returning(phase: Phase) -> bool {
     matches!(phase, Phase::Returning | Phase::Restoring | Phase::Restored)
 }
@@ -74,7 +83,7 @@ fn is_started(phase: Phase) -> bool {
 pub fn finish_open(session: &Session, patience: &Patience) -> Outcome<bool> {
     let open = open_points(session)?;
     if open.is_empty() {
-        session.remove_own_mark()?;
+        tidy(session)?;
         return Ok(false);
     }
     resume(session, &open, false, patience)?;
@@ -95,6 +104,7 @@ pub fn finish_open(session: &Session, patience: &Patience) -> Outcome<bool> {
         )));
     }
     point.enter(Phase::Updated)?;
+    session.free_room(point)?;
     session.release();
     let line = format!(
         "The interrupted update of {} is complete: the new version runs. The version and the data of {} are kept: volumeback back {}",
@@ -190,6 +200,7 @@ fn resume(
             abandon(session, point)?;
         } else if was_returning && *phase == Phase::Copied {
             point.enter(Phase::Kept)?;
+            session.free_room(point)?;
         } else if *phase == Phase::Preparing {
             abandon(session, point)?;
         } else {
@@ -230,12 +241,12 @@ pub fn start_again(
         check: None,
         ..patience.clone()
     };
+    // A copy that filled the disk would keep Docker from starting anything.
+    helper.stop()?;
+    session.drop_copies(point)?;
     let verdict = session.put_back(point, helper, false, &patience)?;
     point.enter(Phase::Abandoned)?;
-    // While something is wrong the copies stay, although nothing needs them.
-    if matches!(verdict, Verdict::Good(_)) {
-        session.forget(point)?;
-    }
+    session.forget(point)?;
     Ok(verdict)
 }
 
@@ -355,7 +366,7 @@ pub fn run(session: &Session, request: &Request) -> Outcome<()> {
     let _lock = session.store.lock(docker, &session.app)?;
     let open = open_points(session)?;
     if open.is_empty() {
-        session.remove_own_mark()?;
+        tidy(session)?;
     } else {
         if request.is_dry {
             return Err(refused!(
@@ -488,6 +499,7 @@ fn go(
     target.enter(Phase::Returned)?;
     if let Some((point, _)) = &aside {
         point.enter(Phase::Kept)?;
+        session.free_room(point)?;
     }
     warn_about_files(session, target);
     if let Some((point, _)) = &aside {

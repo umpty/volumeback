@@ -15,6 +15,7 @@ use crate::compose::{Compose, Model};
 use crate::docker::Docker;
 use crate::helper::{self, Kind};
 use crate::problem::{Outcome, Problem, refused};
+use crate::text;
 
 const RECORD: &str = "record.json";
 const MODEL: &str = "previous.json";
@@ -326,10 +327,8 @@ impl Store {
         let mut time = now();
         let newest = self.points(app)?.pop().map(|point| point.record.id);
         loop {
-            let id = jiff::Timestamp::from_second(time)
-                .map_err(|_| refused!("the clock of this machine is wrong"))?
-                .strftime("%Y%m%d-%H%M%S")
-                .to_string();
+            let id = text::name_of_moment(time)
+                .ok_or_else(|| refused!("the clock of this machine is wrong"))?;
             let is_new = newest.as_ref().is_none_or(|newest| id > *newest);
             if is_new && !self.directory(app).join(&id).exists() {
                 return Ok(id);

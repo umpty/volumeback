@@ -140,3 +140,35 @@ fn cleans_up_only_what_is_its_own() {
     assert_eq!(none.code, Some(1));
     assert!(none.err.contains("no update"), "{none:?}");
 }
+
+#[test]
+fn a_damaged_copy_never_replaces_the_data() {
+    if !has_docker() {
+        return;
+    }
+    let lab = Lab::start("damaged");
+    lab.compose_file(&Lab::plain("3"));
+    let label = format!("label=volumeback.app={}", lab.name);
+    // The new version has failed by the time that its output is saved.
+    let damage = format!(
+        "for copy in $(\"$REAL_DOCKER\" volume ls -q --filter {label}); do \
+         \"$REAL_DOCKER\" run --rm -v \"$copy:/x\" alpine:3.22 rm -f /x/row7; done"
+    );
+    let output = lab
+        .shimmed(&lab.fast("update", &["--timeout", "6s"]))
+        .env("RUN_BEFORE", "container logs")
+        .env("RUN", damage)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(3), "{said}");
+    assert!(
+        said.contains("is not what it was when it was made, so it is not used"),
+        "{said}"
+    );
+    assert_eq!(
+        lab.schema(),
+        "3",
+        "the data is still there, as the new version left it"
+    );
+}

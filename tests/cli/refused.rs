@@ -186,3 +186,39 @@ fn one_run_at_a_time() {
         "{answer:?}"
     );
 }
+
+#[test]
+fn a_copy_that_lost_something_is_noticed() {
+    if !has_docker() {
+        return;
+    }
+    let lab = Lab::start("lossy");
+    let before = lab.fingerprint("data");
+    let image = format!("volumeback-test/lossy:{}", std::process::id());
+    let folder = lab.path("lossy");
+    std::fs::create_dir(&folder).unwrap();
+    write(
+        &folder.join("Dockerfile"),
+        "FROM debian:trixie-slim\nRUN printf '#!/bin/sh\\n/bin/cp.real \"$@\"\\nrm -f /to/row7\\n' > /tmp/cp \\\n  && mv /bin/cp /bin/cp.real && mv /tmp/cp /bin/cp && chmod +x /bin/cp\n",
+    );
+    docker(&[
+        "build",
+        "--quiet",
+        "--tag",
+        &image,
+        &folder.display().to_string(),
+    ]);
+    lab.compose_file(&Lab::plain("2"));
+    let output = lab
+        .command(&lab.fast("update", &[]))
+        .env("VOLUMEBACK_IMAGE", &image)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stderr).into_owned();
+    docker(&["rmi", "--force", &image]);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert!(said.contains("is not equal to it"), "{said}");
+    assert!(lab.is_healthy());
+    assert_eq!(lab.fingerprint("data"), before);
+    assert_eq!(lab.leftovers(), Vec::<String>::new());
+}

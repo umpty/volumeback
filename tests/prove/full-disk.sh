@@ -22,7 +22,7 @@ mount -o loop "$work/disk" "$work/small"
 "$outer" run --detach --privileged --cpus 3 --memory 2g --pids-limit 1000 --name "$name" --volume "$work/small:/var/lib/docker" \
   --volume "$work/run:/shared" docker:29-dind dockerd --host unix:///shared/docker.sock > /dev/null
 
-export DOCKER_HOST=unix://$work/run/docker.sock XDG_STATE_HOME=$work/state
+export DOCKER_HOST=unix://$work/run/docker.sock XDG_STATE_HOME=$work/small/state
 for _ in $(seq 60); do
   docker version > /dev/null 2>&1 && break
   sleep 1
@@ -54,7 +54,7 @@ before=$(content)
 begun=$(docker inspect --format '{{.State.StartedAt}}' app-web-1)
 
 echo "== no room for the copy"
-fallocate --length "$(($(free) - 150))M" "$work/small/filler"
+fallocate --length "$(($(free) - 200))M" "$work/small/filler"
 version 2
 code=0
 "$program" update app --no-pull --settle 1s 2> "$work/said" || code=$?
@@ -67,7 +67,7 @@ rm "$work/small/filler"
 echo "== the disk fills up while the copy is made"
 begun=$(date +%s)
 code=0
-RUN_BEFORE="/from" RUN="fallocate --length $(($(free) - 50))M $work/small/filler" SHIM=$work/shim REAL_DOCKER=$outer \
+RUN_BEFORE="target=/from,type" RUN="fallocate --length $(($(free) - 50))M $work/small/filler" SHIM=$work/shim REAL_DOCKER=$outer \
   PATH="$image:$PATH" "$program" update app --no-pull --settle 1s 2> "$work/said" || code=$?
 cat "$work/said"
 expect 1 "$code" "the exit code"

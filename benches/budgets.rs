@@ -48,6 +48,7 @@ fn downtime() {
         );
         std::fs::write(directory.join("compose.yaml"), text).expect("a Compose file");
     };
+    run("docker", &["pull", "--quiet", "alpine:3.22"], &directory);
     for name in ["a", "b"] {
         run(
             "docker",

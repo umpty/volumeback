@@ -96,6 +96,13 @@ pub fn moment(seconds: i64) -> String {
     )
 }
 
+/// The same moment as a name for files and volumes.
+pub fn name_of_moment(seconds: i64) -> Option<String> {
+    let time = Timestamp::from_second(seconds).ok()?;
+    let zoned = time.to_zoned_datetime(TimeZone::system());
+    Some(zoned.strftime("%Y%m%d-%H%M%S").to_string())
+}
+
 pub fn count(number: usize, word: &str) -> String {
     let plural = if number == 1 { "" } else { "s" };
     format!("{number} {word}{plural}")

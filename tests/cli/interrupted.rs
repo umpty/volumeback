@@ -109,7 +109,7 @@ fn sweep(name: &str, version: &str, fault: &str) {
                 "{story:#?}"
             );
         }
-        if hit.err.contains("The next volumeback command") {
+        if hit.code.is_none() || hit.err.contains("The next volumeback command") {
             lab.run(&["back", &lab.name]);
         }
         assert_whole(&lab, &before, &story);

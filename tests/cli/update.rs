@@ -289,26 +289,78 @@ fn says_what_it_did_not_check() {
     );
 }
 
+/// A registry of our own that goes with the test.
+struct Registry {
+    name: String,
+    image: String,
+}
+
+impl Registry {
+    fn start() -> Self {
+        let name = format!("volumeback-test-registry-{}", std::process::id());
+        let limits = ["--cpus", "1", "--memory", "256m", "--pids-limit", "200"];
+        let run = [
+            "run",
+            "--detach",
+            "--name",
+            &name,
+            "--publish",
+            "127.0.0.1::5000",
+        ];
+        docker(&[&run[..], &limits, &["registry:2"]].concat());
+        let address = docker(&["port", &name, "5000/tcp"]);
+        let port = address.trim().rsplit(':').next().unwrap_or_default();
+        let image = format!("localhost:{port}/app:latest");
+        let registry = Self { name, image };
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let ready = [
+            "exec",
+            &registry.name,
+            "wget",
+            "-q",
+            "-O",
+            "-",
+            "http://127.0.0.1:5000/v2/",
+        ];
+        while !std::process::Command::new("docker")
+            .args(ready)
+            .output()
+            .is_ok_and(|output| output.status.success())
+        {
+            assert!(
+                std::time::Instant::now() < until,
+                "the registry does not answer"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        registry
+    }
+}
+
+impl Drop for Registry {
+    fn drop(&mut self) {
+        let quietly = |arguments: &[&str]| {
+            let _ = std::process::Command::new("docker")
+                .args(arguments)
+                .output();
+        };
+        quietly(&["rm", "--force", "--volumes", &self.name]);
+        quietly(&["rmi", "--force", &self.image]);
+    }
+}
+
 #[test]
 fn fetches_from_a_registry() {
     if !has_docker() {
         return;
     }
-    let registry = format!("volumeback-test-registry-{}", std::process::id());
-    docker(&[
-        "run",
-        "--detach",
-        "--name",
-        &registry,
-        "--publish",
-        "127.0.0.1::5000",
-        "registry:2",
-    ]);
-    let address = docker(&["port", &registry, "5000/tcp"]);
-    let image = format!(
-        "localhost:{}/app:latest",
-        address.trim().rsplit(':').next().unwrap()
-    );
+    let system = docker(&["info", "--format", "{{.OperatingSystem}}"]);
+    if system.trim() == "Docker Desktop" {
+        println!("skipped: its Docker runs in a machine that does not reach a port of this one");
+        return;
+    }
+    let registry = Registry::start();
+    let image = registry.image.clone();
     let publish = |version: &str| {
         docker(&["tag", &format!("{REPOSITORY}:{version}"), &image]);
         docker(&["push", "--quiet", &image]);
@@ -328,8 +380,6 @@ fn fetches_from_a_registry() {
     let good = lab.run(&options);
     let schema = lab.schema();
     drop(lab);
-    docker(&["rm", "--force", "--volumes", &registry]);
-    docker(&["rmi", "--force", &image]);
     assert_eq!(bad.code, Some(1), "{bad:?}");
     assert_eq!(after_bad, (old, "1".into()));
     assert_eq!(good.code, Some(0), "{good:?}");

@@ -62,6 +62,11 @@ wait "$reading"
 cat /tmp/from /tmp/to
 "#;
 
+const RESERVE: &str = r#"
+fallocate --length "$1" /to/room 2> /dev/null || head --bytes "$1" /dev/zero > /to/room
+sync -f /to
+"#;
+
 const DIGEST: &str = r#"
 digest /from "$1"
 "#;
@@ -225,6 +230,13 @@ impl<'a> Helper<'a> {
                 place.name()
             )),
         }
+    }
+
+    /// Fills a volume with room that can be given back when the disk is full.
+    pub fn reserve(&self, volume: &str, bytes: u64) -> Outcome<()> {
+        let to = mount(&Place::Volume(volume.to_owned()), "/to", false);
+        self.run(&[to], RESERVE, &[&bytes.to_string()])?;
+        Ok(())
     }
 
     /// The digest of a copy as it is now.
