@@ -19,7 +19,7 @@ mkdir -p "$work/small" "$work/run" "$work/app" "$work/shim"
 truncate --size 1500M "$work/disk"
 mkfs.ext4 -q -m 0 "$work/disk"
 mount -o loop "$work/disk" "$work/small"
-"$outer" run --detach --privileged --name "$name" --volume "$work/small:/var/lib/docker" \
+"$outer" run --detach --privileged --cpus 3 --memory 2g --pids-limit 1000 --name "$name" --volume "$work/small:/var/lib/docker" \
   --volume "$work/run:/shared" docker:29-dind dockerd --host unix:///shared/docker.sock > /dev/null
 
 export DOCKER_HOST=unix://$work/run/docker.sock XDG_STATE_HOME=$work/state
@@ -38,7 +38,7 @@ cd "$work/app"
 version() {
   printf 'services:\n  web:\n    image: app:%s\n    volumes: [data:/data]\nvolumes: {data: {}}\n' "$1" > compose.yaml
 }
-content() { docker exec app-web-1 sh -c 'cd /data && find . -type f | sort | xargs md5sum'; }
+content() { docker exec app-web-1 sh -c 'cd /data && find . -type f -exec md5sum {} + | sort'; }
 free() { df --block-size=1M --output=avail "$work/small" | tail -n 1; }
 expect() {
   if [ "$1" != "$2" ]; then

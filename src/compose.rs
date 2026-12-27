@@ -67,6 +67,14 @@ impl Compose {
     }
 }
 
+/// A version without what a distributor adds to it. The label on a container
+/// leaves that out: Docker Desktop calls itself 2.29.7-desktop.1 and writes
+/// 2.29.7.
+pub fn plain_version(version: &str) -> &str {
+    let version = version.trim().trim_start_matches('v');
+    version.split(['-', '+']).next().unwrap_or(version)
+}
+
 /// The version of Compose, which has to be recent enough.
 pub fn version(docker: &Docker) -> Outcome<String> {
     let answer = docker.ask(&["compose", "version", "--short"])?;
@@ -75,7 +83,7 @@ pub fn version(docker: &Docker) -> Outcome<String> {
             "docker compose does not work here. The Compose plugin of Docker is needed"
         ));
     }
-    let version = answer.output.trim().trim_start_matches('v').to_owned();
+    let version = plain_version(&answer.output).to_owned();
     let mut numbers = version.split('.').map(|part| part.parse().unwrap_or(0));
     let found = (numbers.next().unwrap_or(0), numbers.next().unwrap_or(0));
     if found < OLDEST {
@@ -184,4 +192,21 @@ pub fn image_file(images: &BTreeMap<String, String>) -> String {
         .map(|(service, image)| (service.clone(), serde_json::json!({ "image": image })))
         .collect();
     serde_json::json!({ "services": services }).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_distributor_does_not_make_another_version() {
+        for version in [
+            "2.29.7-desktop.1",
+            "v2.29.7",
+            "2.29.7+ds1-0ubuntu1\n",
+            "2.29.7",
+        ] {
+            assert_eq!(plain_version(version), "2.29.7");
+        }
+    }
 }

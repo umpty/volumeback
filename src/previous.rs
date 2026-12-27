@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use crate::app::{App, Container, DIRECTORY, ENV_FILES, FILES, HASH, VERSION};
-use crate::compose::{Compose, Model};
+use crate::compose::{Compose, Model, plain_version};
 use crate::docker::Docker;
 use crate::problem::{Outcome, refused};
 use crate::text::{list, quote};
@@ -117,7 +117,7 @@ pub fn prove(docker: &Docker, app: &App, files: &Compose, current: &str) -> Outc
         .filter(|container| !is_proven(container, &hashes))
     {
         let service = container.service();
-        let then = container.label_of(VERSION);
+        let then = plain_version(container.label_of(VERSION));
         let differences = model
             .service(service)
             .map(|asked| differences(asked, container, &model));

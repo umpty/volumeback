@@ -468,3 +468,133 @@ pub fn write(path: &Path, content: &[u8]) -> Outcome<()> {
     };
     at(path, write())
 }
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A record with a volume, a folder and a single file.
+    pub fn record() -> Record {
+        let copy = |place: Place, index: usize, kind: Kind, destination: &str| Copy {
+            place,
+            volume: format!("volumeback-shop-1-{index}"),
+            kind,
+            bytes: 10,
+            spots: vec![Spot {
+                service: "web".into(),
+                number: "1".into(),
+                destination: destination.into(),
+            }],
+            digest: None,
+        };
+        Record {
+            id: "20260102-030405".into(),
+            app: "shop".into(),
+            reason: Reason::Update,
+            taken: 0,
+            helper: "debian".into(),
+            compose: Compose {
+                project: "shop".into(),
+                directory: "/srv/shop".into(),
+                files: vec!["/srv/shop/compose.yaml".into()],
+                env_files: Vec::new(),
+            },
+            overrides: false,
+            was: Vec::new(),
+            copies: vec![
+                copy(Place::Volume("shop_data".into()), 0, Kind::Folder, "/data"),
+                copy(Place::Path("/srv/shop/up".into()), 1, Kind::Folder, "/up"),
+                copy(Place::Path("/srv/shop/conf".into()), 2, Kind::File, "/conf"),
+                copy(Place::Volume("0a1b".into()), 3, Kind::Folder, "/hidden"),
+            ],
+            skipped: Vec::new(),
+        }
+    }
+
+    fn store() -> (tempfile::TempDir, Store) {
+        let directory = tempfile::TempDir::new().unwrap();
+        let root = directory.path().join("volumeback/docker");
+        (directory, Store { root })
+    }
+
+    #[test]
+    fn any_run_can_read_how_far_another_one_came() {
+        let (_directory, store) = store();
+        let model = Model(json!({"services": {}}));
+        let point = store.create(record(), &model).unwrap();
+        point.enter(Phase::Copying).unwrap();
+        point.enter(Phase::Copied).unwrap();
+        let found = store.points("shop").unwrap().pop().unwrap();
+        assert_eq!(found.phase().unwrap(), Phase::Copied);
+        assert!(found.time_of(Phase::Copying).unwrap().is_some());
+        assert_eq!(found.time_of(Phase::Updated).unwrap(), None);
+        assert_eq!(found.model().unwrap(), model);
+        assert_eq!(found.record.copies, record().copies);
+        assert_eq!(store.apps().unwrap(), ["shop"]);
+        found.remove().unwrap();
+        assert!(store.points("shop").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_torn_entry_does_not_hide_the_one_before_it() {
+        let (_directory, store) = store();
+        let point = store.create(record(), &Model(json!({}))).unwrap();
+        let journal = point.directory.join(JOURNAL);
+        let mut bytes = fs::read(&journal).unwrap();
+        bytes[SLOT..SLOT + 6].copy_from_slice(b"copyin");
+        fs::write(&journal, &bytes).unwrap();
+        assert_eq!(point.phase().unwrap(), Phase::Preparing);
+        point.enter(Phase::Copying).unwrap();
+        assert_eq!(point.phase().unwrap(), Phase::Copying);
+        assert_eq!(
+            fs::read(&journal).unwrap().len(),
+            SLOT * SLOTS,
+            "no new room is needed"
+        );
+    }
+
+    #[test]
+    fn the_journal_goes_on_past_its_reserved_room() {
+        let (_directory, store) = store();
+        let point = store.create(record(), &Model(json!({}))).unwrap();
+        for _ in 0..SLOTS + 5 {
+            point.enter(Phase::Restoring).unwrap();
+        }
+        point.enter(Phase::Returned).unwrap();
+        assert_eq!(point.phase().unwrap(), Phase::Returned);
+        assert_eq!(point.history().unwrap().len(), SLOTS + 7);
+    }
+
+    #[test]
+    fn a_directory_without_a_record_is_no_moment() {
+        let (_directory, store) = store();
+        fs::create_dir_all(store.root.join("shop/20260101-000000")).unwrap();
+        assert!(store.points("shop").unwrap().is_empty());
+        fs::write(store.root.join("shop/20260101-000000").join(RECORD), "{").unwrap();
+        assert!(matches!(store.points("shop"), Err(Problem::State { .. })));
+    }
+
+    #[test]
+    fn only_the_owner_can_read_what_is_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_directory, store) = store();
+        let point = store.create(record(), &Model(json!({}))).unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&point.directory), 0o700);
+        assert_eq!(mode(&point.model_path()), 0o600);
+    }
+
+    #[test]
+    fn every_phase_reads_back() {
+        for phase in [
+            Phase::Started,
+            Phase::Kept,
+            Phase::Abandoned,
+            Phase::Restored,
+        ] {
+            assert_eq!(Phase::read(phase.word()), Some(phase));
+        }
+        assert!(Phase::Restored.is_open() && !Phase::Returned.is_open());
+    }
+}

@@ -4,7 +4,7 @@ use std::io::Write;
 use std::time::Instant;
 
 use crate::app::{App, FILES, Place};
-use crate::change::{Moment, Session, down_for, versions};
+use crate::change::{Moment, Session, down_for, look_into, versions};
 use crate::choice::{Wishes, select};
 use crate::health::{self, Expected, Patience, Verdict};
 use crate::helper::Helper;
@@ -250,8 +250,9 @@ fn tell_untouched(session: &Session, verdict: Verdict) -> Outcome<()> {
             Ok(())
         }
         Verdict::Bad(reason) => Err(Problem::Attention(format!(
-            "{} was started again on the version it had and its data was not touched, but {reason}",
-            session.app
+            "{} was started again on the version it had and its data was not touched, but {reason}. {}",
+            session.app,
+            look_into(&session.app)
         ))),
     }
 }
@@ -269,7 +270,10 @@ fn tell_returned(
         moment(point.record.taken)
     );
     if let Verdict::Bad(reason) = verdict {
-        return Err(Problem::Attention(format!("{returned}, but {reason}")));
+        return Err(Problem::Attention(format!(
+            "{returned}, but {reason}. {}",
+            look_into(&session.app)
+        )));
     }
     let line = format!("{returned}. {}", since.map_or_default(down_for));
     Talk::done(line.trim_end());
@@ -472,7 +476,8 @@ fn go(
                         session.app
                     ),
                     Ok(Verdict::Bad(reason)) => Problem::Attention(format!(
-                        "{problem}. The data was not touched, but {reason}"
+                        "{problem}. The data was not touched, but {reason}. {}",
+                        look_into(&session.app)
                     )),
                     Err(second) => session.stranded(point, &second),
                 }
@@ -581,8 +586,9 @@ fn set_aside<'a>(
         return Err(match undone {
             Ok(Verdict::Good(_)) => problem,
             Ok(Verdict::Bad(reason)) => Problem::Attention(format!(
-                "{problem}. {} was started again and its data was not touched, but {reason}",
-                session.app
+                "{problem}. {} was started again and its data was not touched, but {reason}. {}",
+                session.app,
+                look_into(&session.app)
             )),
             Err(second) => session.stranded(&point, &second),
         });

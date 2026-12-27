@@ -226,3 +226,24 @@ fn the_mark_of_a_killed_run_goes_with_the_next_one() {
     assert_eq!(answer.code, Some(1), "{answer:?}");
     assert!(!has_mark());
 }
+
+#[test]
+fn a_way_back_whose_last_start_fails_can_go_on() {
+    if !has_docker() {
+        return;
+    }
+    let lab = Lab::start("start");
+    let before = lab.fingerprint("data");
+    lab.compose_file(&Lab::plain("3"));
+    let arguments = lab.fast("update", &["--timeout", LIMIT]);
+    let hit = lab.run_shimmed(
+        &arguments,
+        Some(("FAIL_AT_CALL", "images.json up --detach")),
+    );
+    assert_eq!(hit.code, Some(3), "{hit:?}");
+    let advice = hit.advice().expect("a command");
+    assert_eq!(advice, ["back", &lab.name]);
+    let answer = lab.run(&as_words(&advice));
+    assert_eq!(answer.code, Some(0), "{answer:?}");
+    assert_whole(&lab, &before, &answer);
+}

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::app::{App, Container, Image};
 use crate::back;
-use crate::change::{Moment, Session, down_for, versions};
+use crate::change::{LONGEST_START, Moment, Session, down_for, look_into, versions};
 use crate::choice::{Selection, Wishes, absolute, cannot_read, select};
 use crate::compose::{self, Compose, Model};
 use crate::health::{self, Expected, Patience, Verdict};
@@ -399,7 +399,7 @@ fn start(session: &Session, request: &Request, plan: &Plan, services: &[String])
     }
     arguments.extend(services.iter().map(String::as_str));
     // Compose waits here for services that others depend on.
-    let limit = request.patience.limit.unwrap_or(Duration::from_secs(3600));
+    let limit = request.patience.limit.unwrap_or(LONGEST_START);
     session
         .docker
         .within(limit, || plan.target.run(session.docker, &arguments))?;
@@ -493,7 +493,8 @@ fn undo(
             match outcome {
                 Ok(Verdict::Good(_)) => again(session, problem, since),
                 Ok(Verdict::Bad(reason)) => Problem::Attention(format!(
-                    "the update stopped before the new version started: {problem}. The old version was started again and its data was not touched, but {reason}"
+                    "the update stopped before the new version started: {problem}. The old version was started again and its data was not touched, but {reason}. {}",
+                    look_into(&session.app)
                 )),
                 Err(second) => session.stranded(point, &second),
             }
@@ -531,7 +532,8 @@ fn undo(
             );
             if let Verdict::Bad(reason) = verdict {
                 return Problem::Attention(format!(
-                    "the new version did not work: {problem}. {returned}, but {reason}"
+                    "the new version did not work: {problem}. {returned}, but {reason}. {}",
+                    look_into(&session.app)
                 ));
             }
             Talk::done(&format!("{returned}. {}", since.map_or_default(down_for)));

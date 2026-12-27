@@ -118,7 +118,7 @@ impl Lab {
 
     pub(crate) fn plain(version: &str) -> String {
         format!(
-            "services:\n  web:\n    image: {REPOSITORY}:{version}\n    environment:\n      SECRET: {SECRET}\n    \
+            "services:\n  web:\n    image: {REPOSITORY}:{version}\n    cpus: 1\n    mem_limit: 256m\n    pids_limit: 200\n    environment:\n      SECRET: {SECRET}\n    \
              volumes: [data:/data]\n    restart: unless-stopped\nvolumes:\n  data: {{}}\n"
         )
     }

@@ -1,7 +1,7 @@
 //! The steps that an update, a way back and a trial share.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::app::{App, Container, Image, Place};
 use crate::choice::{self, Selection, Wanted};
@@ -17,6 +17,8 @@ use crate::text::{duration, list, size};
 
 const KEPT: &str = "volumeback/kept";
 const LONGEST_NAME: usize = 80;
+/// Compose waits by itself for services that others depend on.
+pub const LONGEST_START: Duration = Duration::from_hours(1);
 const LABEL_STATE: &str = "volumeback.state";
 
 /// Docker, the memory of volumeback and the application at hand.
@@ -398,7 +400,13 @@ impl Session<'_> {
             start.extend(["--scale", scale]);
         }
         start.extend(&running);
-        let answer = compose.ask(self.docker, &start)?;
+        if running.is_empty() {
+            // Without names Compose would start everything.
+            return Ok(Verdict::Good(Vec::new()));
+        }
+        let limit = patience.limit.unwrap_or(LONGEST_START);
+        self.docker
+            .within(limit, || compose.run(self.docker, &start))?;
         let expected: Vec<_> = running
             .iter()
             .map(|service| Expected {
@@ -407,14 +415,7 @@ impl Session<'_> {
                 may_end: false,
             })
             .collect();
-        let verdict = health::wait(self.docker, &self.app, &expected, patience)?;
-        Ok(match verdict {
-            Verdict::Bad(reason) if !answer.is_success => Verdict::Bad(format!(
-                "{reason}: {}",
-                self.docker.talk.hide(answer.complaint.trim())
-            )),
-            verdict => verdict,
-        })
+        health::wait(self.docker, &self.app, &expected, patience)
     }
 
     /// Containers of services that only the new version has.
@@ -523,13 +524,20 @@ impl Session<'_> {
                 size(copy.bytes)
             ));
             let digest = helper.restore(&copy.volume, item(copy.kind), place)?;
-            if copy.digest.as_ref() != Some(&digest) {
+            if copy.digest.as_ref() == Some(&digest) {
+                continue;
+            }
+            if !helper.is_roughly_equal(&copy.volume, item(copy.kind), place)? {
                 return Err(refused!(
                     "{} is not equal to its copy {} after it was written back",
                     place.name(),
                     copy.volume
                 ));
             }
+            Talk::note(&format!(
+                "{} is back, but its file system keeps times in whole seconds only",
+                place.name()
+            ));
         }
         point.enter(Phase::Restored)
     }
@@ -551,6 +559,13 @@ impl Session<'_> {
             self.app, self.app
         ))
     }
+}
+
+/// Where to look when an application is back in place and does not run well.
+pub fn look_into(app: &str) -> String {
+    format!(
+        "docker compose --project-name {app} ps --all and docker compose --project-name {app} logs show why"
+    )
 }
 
 /// How long the application was down, as a sentence.

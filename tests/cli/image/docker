@@ -32,6 +32,10 @@ case "$*" in
     kill -9 "$PPID"
     exit 1
     ;;
+  *"${FAIL_AT_CALL:-nothing at all}"*)
+    echo "made to fail" >&2
+    exit 1
+    ;;
   *"${RUN_BEFORE:-nothing at all}"*) sh -c "$RUN" ;;
 esac
 "$REAL_DOCKER" "$@"

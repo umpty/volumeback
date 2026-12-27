@@ -59,7 +59,7 @@ fn refuses_a_volume_of_another_application() {
     ]);
     let file = |version: &str| {
         format!(
-            "services:\n  web:\n    image: {REPOSITORY}:{version}\n    volumes: [data:/data]\nvolumes:\n  data: {{external: true, name: {volume}}}\n"
+            "services:\n  web:\n    image: {REPOSITORY}:{version}\n    cpus: 1\n    mem_limit: 256m\n    pids_limit: 200\n    volumes: [data:/data]\nvolumes:\n  data: {{external: true, name: {volume}}}\n"
         )
     };
     lab.compose_file(&file("1"));

@@ -55,6 +55,9 @@ fn a_trial_reaches_nothing_outside() {
             r#"services:
   web:
     image: {REPOSITORY}:{version}
+    cpus: 1
+    mem_limit: 256m
+    pids_limit: 200
     container_name: {name}-fixed
     volumes: [data:/data, ./photos:/photos]
     ports: ["127.0.0.1::80"]
@@ -116,7 +119,7 @@ fn refuses_what_cannot_be_kept_apart() {
     ] {
         let file = |version: &str| {
             format!(
-                "services:\n  web:\n    image: {REPOSITORY}:{version}\n    command: [sh, -c, mkdir /data; exec sh /run.sh]\n    {extra}\n"
+                "services:\n  web:\n    image: {REPOSITORY}:{version}\n    cpus: 1\n    mem_limit: 256m\n    pids_limit: 200\n    command: [sh, -c, mkdir /data; exec sh /run.sh]\n    {extra}\n"
             )
         };
         lab.compose_file(&file("1"));

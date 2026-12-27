@@ -23,7 +23,7 @@ const START: &str = r#"set -euo pipefail
 export LC_ALL=C
 digest() {
   tar --create --file=- --directory="$1" --sort=name --format=posix \
-    --pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime \
+    --pax-option="exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime${LESS:-}" \
     --numeric-owner --acls --xattrs --xattrs-include='*' --xattrs-exclude=security.selinux \
     --one-file-system -- "$2" | sha256sum | cut -d' ' -f1
 }
@@ -69,6 +69,12 @@ digest /from "$1"
 const RESTORE: &str = r#"
 [ "$1" != . ] || find /to -xdev -mindepth 1 -delete
 copy "$1"
+digest /to "$1"
+"#;
+
+const COMPARE_ROUGHLY: &str = r#"
+LESS=,delete=mtime
+digest /from "$1"
 digest /to "$1"
 "#;
 
@@ -159,6 +165,7 @@ impl<'a> Helper<'a> {
         let mut command = vec!["run", "--rm", "--pull", "never", "--name", &name];
         command.extend(["--label", &app, "--label", &point, "--network", "none"]);
         command.extend(["--user", "0:0", "--security-opt", "label=disable"]);
+        command.extend(["--pids-limit", "100"]);
         for mount in mounts {
             command.extend(["--mount", mount]);
         }
@@ -238,6 +245,21 @@ impl<'a> Helper<'a> {
         };
         let output = self.run(&[from, mount(place, &target, false)], RESTORE, &[item])?;
         Ok(output.trim().to_owned())
+    }
+
+    /// Whether a place is equal to a copy in everything but the parts of a
+    /// second in its times, which some file systems do not keep.
+    pub fn is_roughly_equal(&self, volume: &str, item: &str, place: &Place) -> Outcome<bool> {
+        let from = mount(&Place::Volume(volume.to_owned()), "/from", true);
+        let target = if item == WHOLE {
+            "/to".to_owned()
+        } else {
+            format!("/to/{item}")
+        };
+        let to = mount(place, &target, true);
+        let output = self.run(&[from, to], COMPARE_ROUGHLY, &[item])?;
+        let digests: Vec<_> = output.split_whitespace().collect();
+        Ok(matches!(digests[..], [from, to] if from == to && is_digest(from)))
     }
 
     fn pair(place: &Place, item: &str, volume: &str) -> [String; 2] {

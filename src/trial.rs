@@ -114,6 +114,9 @@ fn work(
     if !request.is_offline {
         fetch(session, plan, &services)?;
     }
+    if services.is_empty() {
+        return Err(refused!("{} has no service that runs", session.app));
+    }
     let images = new_images(session, plan, &services)?;
     if !request.allows_major {
         check_databases(session, &plan.app, &images)?;
@@ -164,7 +167,7 @@ fn work(
     let limit = request
         .patience
         .limit
-        .unwrap_or(std::time::Duration::from_secs(3600));
+        .unwrap_or(crate::change::LONGEST_START);
     match docker.within(limit, || compose.run(docker, &start)) {
         Err(Problem::Docker { detail, .. }) => return Ok(Verdict::Bad(detail)),
         Err(Problem::Late(_)) => {
@@ -684,4 +687,119 @@ pub fn clean(session: &Session, point: &Point) -> Outcome<()> {
         docker.run(&["image", "rm", "--no-prune", name])?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cut_off(service: Value) -> Outcome<(Value, Vec<String>)> {
+        let mut service = service;
+        service["image"] = json!("shop:2");
+        let model = Model(json!({
+            "name": "shop",
+            "services": {"web": service},
+            "networks": {"front": {"name": "shop_front", "ipam": {"config": [{"subnet": "10.0.0.0/24"}]}}},
+            "volumes": {"data": {"name": "shop_data"}, "photos": {"name": "shop_photos"}},
+            "secrets": {"key": {"name": "shop_key", "file": "/srv/shop/key"}}
+        }));
+        let point = Point {
+            directory: "/nowhere".into(),
+            record: crate::state::tests::record(),
+        };
+        let images = BTreeMap::from([("web".to_owned(), "volumeback/trial:1-0".to_owned())]);
+        let (model, dropped) = isolate(
+            &model,
+            "volumeback-try-shop",
+            &point,
+            &images,
+            &["web".to_owned()],
+        )?;
+        Ok((model.0, dropped))
+    }
+
+    #[test]
+    fn a_trial_has_no_way_out() {
+        let (model, dropped) = cut_off(json!({
+            "container_name": "shop", "ports": [{"target": 80}], "labels": {"traefik.enable": "true"},
+            "logging": {"driver": "gelf"}, "devices": [{"source": "/dev/ttyUSB0"}],
+            "environment": {"A": "1"}, "external_links": ["db"],
+            "networks": {"front": {"ipv4_address": "10.0.0.9", "aliases": ["shop"]}},
+        }))
+        .unwrap();
+        let web = model["services"]["web"].as_object().unwrap();
+        for gone in [
+            "container_name",
+            "ports",
+            "logging",
+            "devices",
+            "external_links",
+        ] {
+            assert!(!web.contains_key(gone), "{gone}");
+        }
+        assert_eq!(
+            web["labels"],
+            json!({LABEL_APP: "shop", LABEL_POINT: "20260102-030405"})
+        );
+        assert_eq!(web["networks"], json!({"front": {"aliases": ["shop"]}}));
+        assert_eq!(web["environment"], json!({"A": "1"}));
+        assert_eq!(web["image"], "volumeback/trial:1-0");
+        assert_eq!(
+            model["networks"],
+            json!({"default": {"internal": true}, "front": {"internal": true}})
+        );
+        assert_eq!(model["secrets"], json!({"key": {"file": "/srv/shop/key"}}));
+        assert_eq!(dropped, ["the devices of web"]);
+    }
+
+    #[test]
+    fn a_trial_writes_to_copies_only() {
+        let (model, dropped) = cut_off(json!({"volumes": [
+            {"type": "volume", "source": "data", "target": "/data/"},
+            {"type": "volume", "source": "photos", "target": "/photos"},
+            {"type": "bind", "source": "/srv/shop/up", "target": "/up"},
+            {"type": "bind", "source": "/srv/shop/conf", "target": "/conf"},
+            {"type": "bind", "source": "/srv/other", "target": "/other"},
+            {"type": "bind", "source": "/run/mysqld/mysqld.sock", "target": "/sock"},
+            {"type": "tmpfs", "target": "/tmp"}
+        ]}))
+        .unwrap();
+        let mounts = model["services"]["web"]["volumes"].as_array().unwrap();
+        let at = |target: &str| mounts.iter().find(|mount| mount["target"] == target);
+        assert_eq!(at("/data").unwrap()["source"], "copy0");
+        assert_eq!(at("/up").unwrap()["source"], "copy1");
+        assert_eq!(at("/conf").unwrap()["volume"]["subpath"], "file");
+        assert_eq!(
+            at("/hidden").unwrap()["source"],
+            "copy3",
+            "what only the image declares"
+        );
+        assert_eq!(at("/photos").unwrap()["read_only"], true);
+        assert_eq!(at("/other").unwrap()["read_only"], true);
+        assert!(at("/sock").is_none());
+        assert!(at("/tmp").is_some());
+        assert_eq!(model["volumes"]["copy0"]["name"], "volumeback-shop-1-0");
+        assert_eq!(dropped.len(), 3, "{dropped:?}");
+    }
+
+    #[test]
+    fn what_shares_the_machine_is_refused() {
+        for unsafe_one in [
+            json!({"network_mode": "host"}),
+            json!({"network_mode": "container:other"}),
+            json!({"pid": "host"}),
+            json!({"ipc": "host"}),
+            json!({"privileged": true}),
+            json!({"use_api_socket": true}),
+            json!({"volumes_from": ["container:other"]}),
+            json!({"volumes": [{"type": "bind", "source": "/var/run/docker.sock", "target": "/x"}]}),
+        ] {
+            assert!(
+                matches!(cut_off(unsafe_one.clone()), Err(Problem::Refused(_))),
+                "{unsafe_one}"
+            );
+        }
+        let (model, _) = cut_off(json!({"network_mode": "bridge"})).unwrap();
+        assert!(model["services"]["web"].get("network_mode").is_none());
+    }
 }

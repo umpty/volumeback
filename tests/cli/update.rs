@@ -96,21 +96,15 @@ fn a_name_that_moved_goes_back_to_the_old_image() {
     assert_eq!(after, before);
 }
 
-#[test]
-fn several_services_volumes_and_folders_come_back() {
-    if !has_docker() {
-        return;
-    }
-    let lab = Lab::new("several");
-    let folder = lab.path("a folder, with \"signs\"");
-    std::fs::create_dir(&folder).unwrap();
-    std::fs::create_dir(lab.path("photos")).unwrap();
-    write(&lab.path("settings"), "old\n");
-    let file = |version: &str| {
-        format!(
-            r#"services:
+/// Two services, one that ends, one that never starts, and every kind of data.
+fn several(version: &str) -> String {
+    format!(
+        r#"services:
   web:
     image: {REPOSITORY}:{version}
+    cpus: 1
+    mem_limit: 256m
+    pids_limit: 200
     volumes:
       - data:/data
       - "./a folder, with \"signs\":/folder"
@@ -123,19 +117,39 @@ fn several_services_volumes_and_folders_come_back() {
       once: {{condition: service_completed_successfully}}
   once:
     image: {REPOSITORY}:{version}
+    cpus: 1
+    mem_limit: 256m
+    pids_limit: 200
     command: ["true"]
   worker:
     image: {REPOSITORY}:1
+    cpus: 1
+    mem_limit: 256m
+    pids_limit: 200
     volumes: [work:/data]
     deploy: {{replicas: 2}}
   idle:
     image: {REPOSITORY}:1
+    cpus: 1
+    mem_limit: 256m
+    pids_limit: 200
     profiles: [never]
 volumes: {{data: {{}}, work: {{}}}}
 "#
-        )
-    };
-    lab.compose_file(&file("1"));
+    )
+}
+
+#[test]
+fn several_services_volumes_and_folders_come_back() {
+    if !has_docker() {
+        return;
+    }
+    let lab = Lab::new("several");
+    let folder = lab.path("a folder, with \"signs\"");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::create_dir(lab.path("photos")).unwrap();
+    write(&lab.path("settings"), "old\n");
+    lab.compose_file(&several("1"));
     lab.up();
     let bind = |name: &str| {
         let source = lab.path(name).display().to_string().replace('"', "\"\"");
@@ -148,12 +162,12 @@ volumes: {{data: {{}}, work: {{}}}}
         fingerprint(&folder),
     );
 
-    lab.compose_file(&file("3"));
+    lab.compose_file(&several("3"));
     let refused = lab.update(&[]);
     assert_eq!(refused.code, Some(1));
     assert!(refused.err.contains("another command"), "{refused:?}");
 
-    lab.compose_file(&file("1").replacen(":1\n", ":3\n", 1));
+    lab.compose_file(&several("1").replacen(":1\n", ":3\n", 1));
     let refused = lab.update(&[]);
     assert_eq!(refused.code, Some(1));
     assert!(
@@ -258,7 +272,7 @@ fn says_what_it_did_not_check() {
         Lab::plain(version).replace("restart: unless-stopped", "healthcheck: {disable: true}")
     };
     lab.compose_file(&file("1"));
-    lab.up();
+    lab.compose(&["up", "--detach"]);
     docker(&["exec", &format!("{}-web-1", lab.name), "touch", "/lost"]);
     lab.compose_file(&file("2"));
     let answer = lab.update(&["--quiet"]);

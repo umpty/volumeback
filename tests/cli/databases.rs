@@ -71,7 +71,7 @@ fn keeps_every_confirmed_row(name: &str, database: &Database) {
             ""
         };
         format!(
-            "services:\n  db:\n    image: {image}\n    environment: {settings}{command}\n    volumes: [data:{folder}]\n    \
+            "services:\n  db:\n    image: {image}\n    cpus: 1\n    mem_limit: 1g\n    pids_limit: 200\n    environment: {settings}{command}\n    volumes: [data:{folder}]\n    \
              healthcheck: {{test: \"{ready}\", interval: 1s, retries: 60}}\nvolumes: {{data: {{}}}}\n",
             settings = if database.settings.starts_with('{') {
                 database.settings.to_owned()
@@ -152,7 +152,7 @@ fn a_new_major_version_of_postgres_is_refused() {
     let lab = Lab::new("major");
     let file = |version: &str| {
         format!(
-            "services:\n  db:\n    image: postgres:{version}-alpine\n    environment: {{POSTGRES_PASSWORD: x}}\n    volumes: [data:/var/lib/postgresql/data]\nvolumes: {{data: {{}}}}\n"
+            "services:\n  db:\n    image: postgres:{version}-alpine\n    cpus: 1\n    mem_limit: 1g\n    pids_limit: 200\n    environment: {{POSTGRES_PASSWORD: x}}\n    volumes: [data:/var/lib/postgresql/data]\nvolumes: {{data: {{}}}}\n"
         )
     };
     docker(&["pull", "--quiet", "postgres:18-alpine"]);
