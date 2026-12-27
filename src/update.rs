@@ -261,7 +261,7 @@ pub fn run(session: &Session, request: &Request) -> Outcome<()> {
     let mut point = match session.remember(&moment, &helper) {
         Ok(point) => point,
         Err(problem) => {
-            session.release()?;
+            session.release();
             return Err(problem);
         }
     };
@@ -290,7 +290,7 @@ pub fn run(session: &Session, request: &Request) -> Outcome<()> {
         Err(problem) => Err(undo(session, &point, &helper, request, problem, downtime)),
     };
     if !matches!(result, Err(Problem::Attention(_))) {
-        session.release()?;
+        session.release();
     }
     result
 }

@@ -116,7 +116,8 @@ impl<'a> Docker<'a> {
         Ok(answer.is_success)
     }
 
-    fn failure<S: AsRef<OsStr>>(&self, arguments: &[S], complaint: &str) -> Problem {
+    /// The problem behind a complaint: this command, or Docker itself.
+    pub fn failure<S: AsRef<OsStr>>(&self, arguments: &[S], complaint: &str) -> Problem {
         let mut ping = Command::new("docker");
         ping.args(["version", "--format", "{{.Server.Version}}"]);
         let answer = self.wait_for(ping, None, "version", Instant::now().checked_add(PING));

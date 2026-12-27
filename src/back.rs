@@ -74,6 +74,7 @@ fn is_started(phase: Phase) -> bool {
 pub fn finish_open(session: &Session, patience: &Patience) -> Outcome<bool> {
     let open = open_points(session)?;
     if open.is_empty() {
+        session.remove_own_mark()?;
         return Ok(false);
     }
     resume(session, &open, false, patience)?;
@@ -94,7 +95,7 @@ pub fn finish_open(session: &Session, patience: &Patience) -> Outcome<bool> {
         )));
     }
     point.enter(Phase::Updated)?;
-    session.release()?;
+    session.release();
     let line = format!(
         "The interrupted update of {} is complete: the new version runs. The version and the data of {} are kept: volumeback back {}",
         session.app,
@@ -202,7 +203,8 @@ fn resume(
     if open.iter().any(|(_, phase)| is_started(*phase)) {
         return Ok(());
     }
-    session.release()
+    session.release();
+    Ok(())
 }
 
 fn helper_of<'a>(session: &Session<'a>, point: &Point) -> Outcome<Helper<'a>> {
@@ -348,7 +350,9 @@ pub fn run(session: &Session, request: &Request) -> Outcome<()> {
     let docker = session.docker;
     let _lock = session.store.lock(docker, &session.app)?;
     let open = open_points(session)?;
-    if !open.is_empty() {
+    if open.is_empty() {
+        session.remove_own_mark()?;
+    } else {
         if request.is_dry {
             return Err(refused!(
                 "a run was interrupted. volumeback back {} finishes it",
@@ -378,7 +382,7 @@ pub fn run(session: &Session, request: &Request) -> Outcome<()> {
     session.claim(&helper)?;
     let outcome = go(session, request, &target, &app, &helper);
     if !matches!(outcome, Err(Problem::Attention(_))) {
-        session.release()?;
+        session.release();
     }
     outcome
 }

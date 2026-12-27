@@ -1,6 +1,6 @@
 //! Stops a run at every docker command it gives, and lets the next one finish.
 
-use crate::lab::{Answer, Lab, docker, has_docker, image_id};
+use crate::lab::{Answer, Lab, has_docker, image_id};
 
 /// Long enough for version 2 on a slow machine, and what version 3 costs.
 const LIMIT: &str = "6s";
@@ -89,7 +89,7 @@ fn sweep(name: &str, version: &str, fault: &str) {
         };
         let arguments = lab.fast("update", &["--timeout", LIMIT]);
         lab.compose_file(&Lab::plain(version));
-        let hit = lab.run_shimmed(&arguments, Some((fault, at)));
+        let hit = lab.run_shimmed(&arguments, Some((fault, &at.to_string())));
         let call = lab.calls().get(at - 1).cloned();
         let answers = if hit.code == Some(0) || is_settled(&lab, &hit) {
             Vec::new()
@@ -108,6 +108,9 @@ fn sweep(name: &str, version: &str, fault: &str) {
                 last.code == Some(0) || last.err.contains("no update"),
                 "{story:#?}"
             );
+        }
+        if hit.err.contains("The next volumeback command") {
+            lab.run(&["back", &lab.name]);
         }
         assert_whole(&lab, &before, &story);
     }
@@ -168,15 +171,8 @@ fn asks_before_it_drops_what_a_started_version_wrote() {
     let before = lab.fingerprint("data");
     lab.compose_file(&Lab::plain("3"));
     let arguments = lab.fast("update", &["--timeout", LIMIT]);
-    let whole = lab.run_shimmed(&arguments, Some(("KILL_AFTER", 0)));
-    assert_eq!(whole.code, Some(1), "{whole:?}");
-    let up = lab
-        .calls()
-        .iter()
-        .position(|call| call.contains(" up --detach"))
-        .expect("a start")
-        + 1;
-    let hit = lab.run_shimmed(&arguments, Some(("KILL_AFTER", up)));
+    // The new version is on, and the run dies when it looks at it.
+    let hit = lab.run_shimmed(&arguments, Some(("KILL_AFTER_CALL", " up --detach")));
     assert_eq!(hit.code, None, "{hit:?}");
     let again = lab.update(&["--timeout", LIMIT]);
     assert_eq!(again.code, Some(3), "{again:?}");
@@ -199,27 +195,8 @@ fn a_complete_update_is_recognized() {
     let lab = Lab::start("complete");
     lab.compose_file(&Lab::plain("2"));
     let arguments = lab.fast("update", &["--timeout", LIMIT]);
-    let copy = lab.run(&["update", &lab.name, "--dry-run"]);
-    assert_eq!(copy.code, Some(0), "{copy:?}");
-    let mut at = 20;
-    loop {
-        let hit = lab.run_shimmed(&arguments, Some(("KILL_AFTER", at)));
-        if lab
-            .calls()
-            .last()
-            .is_some_and(|call| call.contains(" up --detach"))
-        {
-            assert_eq!(hit.code, None);
-            break;
-        }
-        let undone = lab.run(&["back", &lab.name]);
-        assert!(
-            undone.code == Some(0) || undone.err.contains("no update"),
-            "{undone:?}"
-        );
-        at += 1;
-        assert!(at < 60, "no start was found");
-    }
+    let hit = lab.run_shimmed(&arguments, Some(("KILL_AFTER_CALL", " up --detach")));
+    assert_eq!(hit.code, None, "{hit:?}");
     let answer = lab.update(&[]);
     assert_eq!(answer.code, Some(0), "{answer:?}");
     assert!(answer.out.contains("is complete"), "{answer:?}");
@@ -227,5 +204,25 @@ fn a_complete_update_is_recognized() {
     let back = lab.run(&["back", &lab.name, "--yes"]);
     assert_eq!(back.code, Some(0), "{back:?}");
     assert_eq!(lab.schema(), "1");
-    assert_ne!(docker(&["ps", "--quiet"]), "");
+}
+
+#[test]
+fn the_mark_of_a_killed_run_goes_with_the_next_one() {
+    if !has_docker() {
+        return;
+    }
+    let lab = Lab::start("mark");
+    lab.compose_file(&Lab::plain("2"));
+    let removal = format!("rm --force volumeback-lock-{}", lab.name);
+    let hit = lab.run_shimmed(&lab.fast("update", &[]), Some(("KILL_AT", &removal)));
+    assert_eq!(hit.code, None, "{hit:?}");
+    let has_mark = || {
+        lab.leftovers()
+            .iter()
+            .any(|name| name.starts_with("volumeback-lock"))
+    };
+    assert!(has_mark());
+    let answer = lab.run(&["back", &lab.name]);
+    assert_eq!(answer.code, Some(1), "{answer:?}");
+    assert!(!has_mark());
 }

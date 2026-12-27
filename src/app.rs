@@ -310,9 +310,14 @@ impl Image {
                 .map_err(|error| refused!("the image {name} cannot be read: {error}"))?;
             return Ok(all.into_iter().next());
         }
-        // Tells a missing image from a Docker that does not answer.
-        docker.run(&["version", "--format", "{{.Server.Version}}"])?;
-        Ok(None)
+        if answer
+            .complaint
+            .to_ascii_lowercase()
+            .contains("no such image")
+        {
+            return Ok(None);
+        }
+        Err(docker.failure(&["image", "inspect"], &answer.complaint))
     }
 
     pub fn env(&self, name: &str) -> Option<&str> {

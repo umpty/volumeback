@@ -137,20 +137,12 @@ fn a_killed_trial_does_not_leave_the_application_frozen() {
     let lab = Lab::start("frozen");
     lab.compose_file(&Lab::plain("2"));
     let arguments = lab.fast("try", &[]);
-    let whole = lab.run_shimmed(&arguments, None);
-    assert_eq!(whole.code, Some(0), "{whole:?}");
-    let pause = lab
-        .calls()
-        .iter()
-        .position(|call| call.contains(" pause "))
-        .expect("a freeze")
-        + 1;
-    for (fault, at) in [
-        ("KILL_AFTER", pause),
-        ("KILL_BEFORE", pause + 1),
-        ("KILL_AFTER", pause + 6),
+    for (fault, call) in [
+        ("KILL_AFTER_CALL", "pause "),
+        ("KILL_AT", "target=/from"),
+        ("KILL_AT", "network inspect"),
     ] {
-        let hit = lab.run_shimmed(&arguments, Some((fault, at)));
+        let hit = lab.run_shimmed(&arguments, Some((fault, call)));
         assert_eq!(hit.code, None, "{hit:?}");
         let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while lab.inspect("web", "{{.State.Status}}") != "running" {

@@ -68,7 +68,7 @@ pub fn run(session: &Session, request: &Request) -> Outcome<()> {
         outcome.map(|verdict| (verdict, log))
     });
     if !matches!(outcome, Err(Problem::Attention(_))) {
-        session.release()?;
+        session.release();
     }
     let (verdict, log) = outcome?;
     say_skipped(&selection.skipped);

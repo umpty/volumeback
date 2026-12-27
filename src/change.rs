@@ -78,9 +78,30 @@ impl Session<'_> {
         ))
     }
 
-    pub fn release(&self) -> Outcome<()> {
+    /// Takes the mark away. The work is done by then, so a failure is only told.
+    pub fn release(&self) {
         self.docker.signals.be_firm();
-        helper::remove_container(self.docker, &self.claim_name())
+        if let Err(problem) = self.remove_own_mark() {
+            Talk::note(&format!(
+                "the container {} could not be removed ({problem}). The next volumeback command on {} does that",
+                self.claim_name(),
+                self.app
+            ));
+        }
+    }
+
+    /// Removes a mark that a killed run of this user left, and no other.
+    pub fn remove_own_mark(&self) -> Outcome<()> {
+        let name = self.claim_name();
+        let filter = format!("name=^/{name}$");
+        let state = format!("label={LABEL_STATE}={}", self.store.root.display());
+        let found = self.docker.run(&[
+            "ps", "--all", "--quiet", "--filter", &filter, "--filter", &state,
+        ])?;
+        if !found.trim().is_empty() {
+            self.docker.run(&["rm", "--force", &name])?;
+        }
+        Ok(())
     }
 
     fn claim_name(&self) -> String {

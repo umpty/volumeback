@@ -164,7 +164,7 @@ impl Lab {
     }
 
     /// Runs with a docker in between that kills, fails or dies at a call.
-    pub(crate) fn run_shimmed(&self, arguments: &[&str], fault: Option<(&str, usize)>) -> Answer {
+    pub(crate) fn run_shimmed(&self, arguments: &[&str], fault: Option<(&str, &str)>) -> Answer {
         let shim = self.path("shim");
         // The first of many calls starts to count again.
         let _ = fs::remove_file(shim.join("count"));
@@ -180,7 +180,7 @@ impl Lab {
             .env("REAL_DOCKER", real)
             .env("SHIM", &shim);
         if let Some((fault, at)) = fault {
-            command.env(fault, at.to_string());
+            command.env(fault, at);
         }
         Answer::of(&command.output().expect("volumeback runs"))
     }
