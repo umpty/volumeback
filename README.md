@@ -4,8 +4,6 @@
 
 Updates a Docker Compose application and brings back the old version with its data when the new one fails.
 
-Not released yet.
-
 ## Install and update
 
 ```sh
