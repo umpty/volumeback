@@ -1,0 +1,32 @@
+---
+source: tests/cli/answers.rs
+expression: out
+---
+Show the applications, their data and their copies
+
+Usage: volumeback list [OPTIONS] [APPLICATION]
+
+Arguments:
+  [APPLICATION]  Show everything about this application
+
+Options:
+      --json  Print one line of JSON for every application
+  -h, --help  Print help
+
+With --json every line is one application:
+  application  its name, which is that of the Compose project
+  state        running, partly running or stopped
+  interrupted  whether a run was interrupted. volumeback back goes on with it
+  services     service, container, image, image_id, version, state and health of
+               every container. version is what the maker of the image calls it
+  places       kind (volume or folder), name, writable, services and size of
+               everything that is mounted. size is as Docker rounds it
+  copies       id, reason (update or back), phase, taken (seconds since 1970),
+               bytes, images, volumes and skipped of every copy
+version, health and size are left out when they are not known. version and size
+are only read when one application is named.
+
+Examples:
+  volumeback list
+  volumeback list nextcloud
+  volumeback list --json

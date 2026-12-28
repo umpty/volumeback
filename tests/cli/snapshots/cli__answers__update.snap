@@ -1,0 +1,52 @@
+---
+source: tests/cli/answers.rs
+expression: out
+---
+Bring in the new version, and the old one back when it does not work
+
+Usage: volumeback update [OPTIONS] <APPLICATION>
+
+Arguments:
+  <APPLICATION>  The name of the Compose project
+
+Options:
+      --copy <FOLDER>         A folder that the application writes to and that is copied too
+      --skip <FOLDER|VOLUME>  A folder or volume that is not copied
+      --file <FILE>           The Compose file, when it is not where the containers say it is
+      --previous <FILE>       The Compose file as it was, when more than the images has changed
+      --no-pull               Use the images that are on this machine and fetch none
+      --allow-major           Accept a database that does not start on the data of the old one
+      --timeout <TIME>        How long the application may take to run, such as 90s or 10m. Without
+                              it two minutes, or as long as its slowest health check needs
+      --settle <TIME>         How long a service without a health check has to stay up [default:
+                              10s]
+  -q, --quiet                 Print only results, notes and errors
+      --check <COMMAND>       A command that has to succeed before the new version counts as running
+      --dry-run               Show what would be stopped and copied
+  -h, --help                  Print help
+
+What happens:
+  1. The new images are fetched while the application runs.
+  2. The application is stopped. Every volume it can write to is copied, and
+     both sides are read and compared.
+  3. The new version is started. It has to become healthy, or stay up where
+     there is no health check.
+  4. If it does not, the old version and its data come back.
+
+Change the version in the Compose file first, or use a tag that moves, such as
+latest. The old version is recognized by its containers. Services that are built
+have to be built first, with docker compose build.
+
+Folders of the machine that the application can write to are not copied by
+themselves: --copy or --skip has to be said for each. A volume can be skipped as
+well. What is skipped keeps what the new version did to it.
+
+The images and the copies stay until volumeback clean removes them.
+
+--dry-run may fetch the image that measures the volumes, and changes nothing
+else. It does not know yet whether the new images exist.
+
+Examples:
+  volumeback update nextcloud
+  volumeback update shop --copy ./data --skip /srv/photos
+  volumeback update shop --check 'curl -fsS http://localhost:8080/status'

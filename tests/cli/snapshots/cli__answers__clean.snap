@@ -1,0 +1,22 @@
+---
+source: tests/cli/answers.rs
+expression: out
+---
+Remove copies that are no longer needed
+
+Usage: volumeback clean [OPTIONS] <APPLICATION>
+
+Arguments:
+  <APPLICATION>  The name of the Compose project
+
+Options:
+      --all      Also remove the copy that volumeback back would use
+  -y, --yes      Remove without asking
+      --dry-run  Show what would be removed
+  -h, --help     Print help
+
+Removes the copies that volumeback made, and the names that kept their images.
+The copy that volumeback back would use stays, unless --all is said.
+
+Example:
+  volumeback clean nextcloud --yes
