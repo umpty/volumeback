@@ -1,6 +1,7 @@
 //! Shows the applications of a Docker, their data and their copies.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -9,7 +10,11 @@ use crate::docker::Docker;
 use crate::helper::LABEL_POINT;
 use crate::problem::{Outcome, Problem, refused};
 use crate::state::{Phase, Point, Reason, Store};
+use crate::talk::Talk;
 use crate::text::{count, list, moment, quote, size};
+
+const REFUSALS: usize = 5;
+const PAUSE: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Serialize)]
 pub struct Listed {
@@ -173,14 +178,32 @@ pub fn all(docker: &Docker, store: &Store) -> Outcome<Vec<Listed>> {
     Ok(listed)
 }
 
-/// One application, with versions and sizes.
-pub fn one(docker: &Docker, store: &Store, name: &str) -> Outcome<Listed> {
+/// The size of every volume. Docker walks through all of them for this, which
+/// can fail while other programs make and remove some, so it is asked again.
+fn read_sizes(docker: &Docker) -> Outcome<BTreeMap<String, String>> {
     #[derive(Deserialize)]
     #[serde(rename_all = "PascalCase")]
     struct Volume {
         name: String,
         size: String,
     }
+    let ask = || -> Outcome<Vec<Vec<Volume>>> {
+        docker.read_lines(&["system", "df", "--verbose", "--format", "{{json .Volumes}}"])
+    };
+    let mut answer = ask();
+    for _ in 0..REFUSALS {
+        if !matches!(answer, Err(Problem::Docker { .. })) {
+            break;
+        }
+        std::thread::sleep(PAUSE);
+        answer = ask();
+    }
+    let volumes = answer?.into_iter().flatten();
+    Ok(volumes.map(|volume| (volume.name, volume.size)).collect())
+}
+
+/// One application, with versions and sizes.
+pub fn one(docker: &Docker, store: &Store, name: &str) -> Outcome<Listed> {
     let app = App::read(docker, name)?;
     let mut listed = describe(store, &app)?;
     if listed.services.is_empty() && listed.copies.is_empty() {
@@ -192,10 +215,16 @@ pub fn one(docker: &Docker, store: &Store, name: &str) -> Outcome<Listed> {
         let image = Image::find(docker, &service.image_id)?;
         service.version = image.and_then(|image| image.version().map(str::to_owned));
     }
-    let volumes: Vec<Vec<Volume>> =
-        docker.read_lines(&["system", "df", "--verbose", "--format", "{{json .Volumes}}"])?;
-    let volumes = volumes.into_iter().flatten();
-    let sizes: BTreeMap<_, _> = volumes.map(|volume| (volume.name, volume.size)).collect();
+    let sizes = match read_sizes(docker) {
+        Ok(sizes) => sizes,
+        Err(problem @ Problem::Docker { .. }) => {
+            Talk::note(&format!(
+                "the sizes of the volumes are not known: {problem}"
+            ));
+            BTreeMap::new()
+        }
+        Err(problem) => return Err(problem),
+    };
     for place in listed
         .places
         .iter_mut()

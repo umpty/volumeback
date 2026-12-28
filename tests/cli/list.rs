@@ -33,6 +33,7 @@ fn shows_an_application() {
     );
 
     let json = lab.run(&["list", &lab.name, "--json"]);
+    assert_eq!(json.code, Some(0), "{json:?}");
     let value: Value = serde_json::from_str(&json.out).unwrap();
     assert_eq!(value["application"], lab.name);
     assert_eq!(value["state"], "running");
@@ -63,4 +64,26 @@ fn an_unknown_application_is_refused() {
             "{command}: {answer:?}"
         );
     }
+}
+
+#[test]
+fn sizes_that_docker_does_not_tell_are_no_failure() {
+    if !has_docker() {
+        return;
+    }
+    let lab = Lab::start("sizes");
+    let answer = lab.run_shimmed(
+        &["list", &lab.name, "--json"],
+        Some(("FAIL_AT_CALL", "system df")),
+    );
+    assert_eq!(answer.code, Some(0), "{answer:?}");
+    assert!(
+        answer
+            .err
+            .contains("the sizes of the volumes are not known"),
+        "{answer:?}"
+    );
+    let value: Value = serde_json::from_str(&answer.out).unwrap();
+    assert_eq!(value["places"][0]["name"], format!("{}_data", lab.name));
+    assert!(value["places"][0].get("size").is_none());
 }
