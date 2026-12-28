@@ -101,6 +101,7 @@ pub struct HostConfig {
     pub volumes_from: Option<Vec<String>>,
     pub devices: Option<Vec<serde_json::Value>>,
     pub device_requests: Option<Vec<serde_json::Value>>,
+    pub sysctls: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

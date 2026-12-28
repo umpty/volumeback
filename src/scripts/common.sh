@@ -8,29 +8,41 @@ without_fractions() {
 # Everything that has to come back: names, content, owners, modes, times, hard
 # links, attributes and access lists. The mode of a symbolic link means nothing
 # and differs between file systems. A socket is of no use without its program.
+# Each part goes into a variable first: a pipe inside a test hides its failure,
+# and two digests that failed would be equal.
 digest() {
   local options=(--create --file=- --format=posix --numeric-owner --acls --xattrs
     '--xattrs-include=*' --xattrs-exclude=security.selinux
     "--pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime${ROUGHLY:+,delete=mtime}")
+  local files links
   if [ "$2" != . ]; then
-    tar "${options[@]}" --directory="$1" -- "$2" 2> /tmp/tar | sha256sum | cut -d' ' -f1
+    files=$(tar "${options[@]}" --directory="$1" -- "$2" 2> /tmp/tar | sha256sum | cut -d' ' -f1) || return 1
+    printf '%s\n' "$files"
     return
   fi
-  (
-    cd "$1"
-    find . -xdev ! -type l ! -type s -print0 | sort -z \
-      | tar "${options[@]}" --no-recursion --null --files-from=- 2> /tmp/tar | sha256sum
-    find . -xdev -type l -printf '%T@ %U:%G %p\n%l\0' | without_fractions | sort -z | sha256sum
-  ) | sha256sum | cut -d' ' -f1
+  files=$(cd "$1" && find . -xdev ! -type l ! -type s -print0 | sort -z \
+    | tar "${options[@]}" --no-recursion --null --files-from=- 2> /tmp/tar | sha256sum) || return 1
+  links=$(cd "$1" && find . -xdev -type l -printf '%T@ %U:%G %p\n%l\0' | without_fractions | sort -z | sha256sum) || return 1
+  printf '%s\n%s\n' "$files" "$links" | sha256sum | cut -d' ' -f1
+}
+
+# A digest that was made, and is not that of nothing.
+digest_of() {
+  local value
+  if ! value=$(digest "$@") || [ "${#value}" != 64 ] || [ -n "${value//[0-9a-f]/}" ] \
+    || [ "$value" = e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 ]; then
+    echo "the digest of $1 could not be made" >&2
+    return 1
+  fi
+  printf '%s\n' "$value"
 }
 
 # Only names, kinds and content.
 substance() {
-  (
-    cd "$1"
-    find "$2" -xdev ! -type s -printf '%y %p\n%l\0' | sort -z | sha256sum
-    find "$2" -xdev -type f -print0 | sort -z | xargs -0 -r sha256sum | sha256sum
-  ) | sha256sum | cut -d' ' -f1
+  local kinds contents
+  kinds=$(cd "$1" && find "$2" -xdev ! -type s -printf '%y %p\n%l\0' | sort -z | sha256sum) || return 1
+  contents=$(cd "$1" && find "$2" -xdev -type f -print0 | sort -z | xargs -0 -r sha256sum | sha256sum) || return 1
+  printf '%s\n%s\n' "$kinds" "$contents" | sha256sum | cut -d' ' -f1
 }
 
 attributes() {

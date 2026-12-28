@@ -8,7 +8,7 @@ use crate::choice::{self, Selection, Wanted};
 use crate::compose::{Compose, Model, image_file};
 use crate::docker::Docker;
 use crate::health::{self, Expected, Patience, Verdict};
-use crate::helper::{self, Helper, LABEL_APP, LABEL_POINT, Restored, item};
+use crate::helper::{self, Helper, LABEL_APP, LABEL_POINT, Restored, Room, item};
 use crate::previous::Previous;
 use crate::problem::{Outcome, Problem, refused};
 use crate::state::{Copy, Phase, Point, Reason, Record, Store, Was, now};
@@ -163,10 +163,7 @@ impl Session<'_> {
             taken: now(),
             helper: helper.image().to_owned(),
             compose: previous.map_or_else(
-                || Compose {
-                    project: self.app.clone(),
-                    ..Compose::default()
-                },
+                || self.files_known(app),
                 |previous| previous.compose.clone(),
             ),
             overrides: previous.is_some_and(|previous| !previous.images.is_empty()),
@@ -340,6 +337,26 @@ impl Session<'_> {
         self.check_owner(name, id)?;
         self.docker.run(&["volume", "rm", name])?;
         Ok(())
+    }
+
+    /// The files that an application was started with, for a copy that keeps
+    /// only the data: from its containers, or else from an earlier copy.
+    fn files_known(&self, app: &App) -> Compose {
+        if let Ok(found) = crate::previous::call(app, &[], &self.store.prefix()) {
+            return found;
+        }
+        let points = self.store.points(&self.app).unwrap_or_default();
+        let known = points
+            .into_iter()
+            .rev()
+            .find(|point| !point.record.compose.files.is_empty());
+        known.map_or_else(
+            || Compose {
+                project: self.app.clone(),
+                ..Compose::default()
+            },
+            |point| point.record.compose,
+        )
     }
 
     fn check_owner(&self, name: &str, id: &str) -> Outcome<()> {
@@ -704,8 +721,9 @@ impl Session<'_> {
                 )),
                 Restored::Different(detail) => {
                     return Err(refused!(
-                        "{name} is not equal to its copy {} after it was written back {detail}",
-                        copy.volume
+                        "{name} is not equal to its copy {} after it was written back {detail}{}",
+                        copy.volume,
+                        nearly_full(helper, place)
                     ));
                 }
             }
@@ -768,6 +786,31 @@ impl Session<'_> {
             self.app, self.app, self.app
         ))
     }
+}
+
+/// Names a disk without room, which is the usual reason that data did not come
+/// back whole.
+fn nearly_full(helper: &Helper, place: &Place) -> String {
+    helper
+        .measure(&[place])
+        .ok()
+        .and_then(|(_, room)| short_of_room(room))
+        .unwrap_or_default()
+}
+
+fn short_of_room(room: Room) -> Option<String> {
+    const LITTLE: u64 = 64 << 20;
+    const FEW_FILES: u64 = 1000;
+    if room.bytes >= LITTLE && room.inodes.is_none_or(|free| free >= FEW_FILES) {
+        return None;
+    }
+    let files = room
+        .inodes
+        .map_or_default(|free| format!(" and {free} files"));
+    Some(format!(
+        ". The disk is full or nearly: {}{files} are free",
+        size(room.bytes)
+    ))
 }
 
 /// The volume that holds the reserved room of a moment.
@@ -834,4 +877,19 @@ pub fn versions(point: &Point) -> String {
         }
     }
     list(&names)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_a_disk_without_room() {
+        let room = |bytes, inodes| short_of_room(Room { bytes, inodes });
+        assert_eq!(room(1 << 30, Some(5000)), None);
+        assert_eq!(room(1 << 30, None), None);
+        assert!(room(1 << 20, None).unwrap().contains("full or nearly"));
+        let few = room(1 << 30, Some(3)).unwrap();
+        assert!(few.contains("and 3 files"), "{few}");
+    }
 }

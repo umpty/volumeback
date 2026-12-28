@@ -41,6 +41,14 @@ esac
 case "$*" in
   *"${TERM_AT_CALL:-nothing at all}"*"-room") kill -TERM "$PPID" ;;
 esac
+if [ -n "$HELPER_ARGS" ] && [ "$1" = run ]; then
+  case "$*" in
+    *"$HELPER_WHEN"*)
+      shift
+      set -- run $HELPER_ARGS "$@"
+      ;;
+  esac
+fi
 "$REAL_DOCKER" "$@"
 code=$?
 if [ "$number" = "$KILL_AFTER" ]; then

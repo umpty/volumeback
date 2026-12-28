@@ -337,6 +337,12 @@ pub fn details(one: &Listed) -> Vec<String> {
         }
         lines.extend(copy.volumes.iter().map(|volume| format!("    {volume}")));
     }
+    if let Some(copy) = one.copies.iter().find(|copy| copy.phase == Phase::Halfway) {
+        lines.push(format!(
+            "A run was closed halfway, so the data of {} may be incomplete. volumeback back {} --to {} goes back to the copy.",
+            one.application, one.application, copy.id
+        ));
+    }
     if one.interrupted {
         lines.push(format!(
             "A run was interrupted. volumeback back {} goes on with it.",
@@ -352,6 +358,7 @@ fn meaning(copy: &Kept) -> String {
         (phase, _) if phase.is_open() => format!("interrupted, {images}"),
         (Phase::Updated, _) => format!("before the update from {images}"),
         (Phase::Returned, _) => format!("{images}, went back to it"),
+        (Phase::Halfway, _) => format!("{images}, closed halfway, the data may be incomplete"),
         (Phase::Abandoned, _) => format!("{images}, not needed"),
         (_, Reason::Back) => format!("{images}, before going back"),
         _ => images,

@@ -45,9 +45,11 @@ pub fn files_of(session: &Session, app: &App) -> Outcome<Vec<String>> {
         return Ok(theirs);
     }
     let points = session.store.points(&session.app)?;
-    Ok(points
-        .last()
-        .map_or_default(|point| point.record.compose.files.clone()))
+    let known = points
+        .iter()
+        .rev()
+        .find(|point| !point.record.compose.files.is_empty());
+    Ok(known.map_or_default(|point| point.record.compose.files.clone()))
 }
 
 fn open_points(session: &Session) -> Outcome<Vec<(Point, Phase)>> {
@@ -445,7 +447,8 @@ pub fn close(session: &Session, is_sure: bool) -> Outcome<()> {
             session.forget(point)?;
         } else {
             session.free_room(point)?;
-            point.enter(Phase::Kept)?;
+            let is_half = *phase == Phase::Restoring;
+            point.enter(if is_half { Phase::Halfway } else { Phase::Kept })?;
             Talk::done(&format!(
                 "The copy of {} is kept in {}. volumeback back {} --to {} goes back to it.",
                 moment(point.record.taken),
