@@ -1,6 +1,6 @@
 //! Stops a run at every docker command it gives, and lets the next one finish.
 
-use crate::lab::{Answer, Lab, has_docker, image_id};
+use crate::lab::{Answer, Lab, docker, has_docker, image_id};
 
 /// Long enough for version 2 on a slow machine, and what version 3 costs.
 const LIMIT: &str = "6s";
@@ -267,4 +267,46 @@ fn a_request_to_stop_after_the_last_step_changes_nothing() {
         !lab.leftovers().iter().any(|name| name.ends_with("-room")),
         "{said}"
     );
+}
+
+/// A way back that is interrupted ends in the old version, or in the new one
+/// with what was written since.
+#[test]
+fn killed_during_a_way_back() {
+    if !has_docker() {
+        return;
+    }
+    let make = || {
+        let lab = Lab::start("way");
+        let before = lab.fingerprint("data");
+        lab.compose_file(&Lab::plain("2"));
+        assert_eq!(lab.update(&[]).code, Some(0));
+        let write = "echo later > /data/later";
+        docker(&["exec", &format!("{}-web-1", lab.name), "sh", "-c", write]);
+        (lab, before)
+    };
+    let (lab, _) = make();
+    let whole = lab.run_shimmed(&lab.fast_back(), None);
+    assert_eq!(whole.code, Some(0), "{whole:?}");
+    let calls = lab.calls().len();
+    drop(lab);
+    for at in (3..=calls).step_by(stride()) {
+        let (lab, before) = make();
+        let hit = lab.run_shimmed(&lab.fast_back(), Some(("KILL_DURING", &at.to_string())));
+        let call = lab.calls().get(at - 1).cloned();
+        let list = lab.run(&["list", &lab.name]);
+        let is_open = list.out.contains("interrupted");
+        let answers = if is_open {
+            recover(&lab, &hit)
+        } else {
+            Vec::new()
+        };
+        let story = (at, call, &hit, &answers);
+        if lab.image() == image_id("2") {
+            let later = docker(&["exec", &format!("{}-web-1", lab.name), "cat", "/data/later"]);
+            assert_eq!(later, "later\n", "{story:#?}");
+        }
+        lab.run(&["back", &lab.name]);
+        assert_whole(&lab, &before, &story);
+    }
 }

@@ -6,7 +6,7 @@ ifneq ($(shell docker version --format '{{.Server.Os}}' 2> /dev/null),linux)
 COVERAGE := 25
 endif
 
-.PHONY: prove prove-databases prove-full-disk
+.PHONY: prove prove-databases prove-full-disk bench
 
 prove:
 	VOLUMEBACK_STRIDE=$(STRIDE) cargo test --locked --test cli -- --nocapture $(FAULT)
@@ -17,3 +17,6 @@ prove-databases:
 prove-full-disk:
 	cargo build --locked
 	$(if $(filter 0,$(shell id -u)),,sudo) tests/prove/full-disk.sh target/debug/volumeback
+
+bench:
+	cargo bench --locked

@@ -15,6 +15,7 @@ Options:
       --file <FILE>           The Compose file, when it is not where the containers say it is
       --previous <FILE>       The Compose file as it was, when more than the images has changed
       --no-pull               Use the images that are on this machine and fetch none
+      --build                 Build the services that are built, instead of docker compose build
       --allow-major           Accept a database that does not start on the data of the old one
       --timeout <TIME>        How long the application may take to run, such as 90s or 10m. Without
                               it two minutes, or as long as its slowest health check needs
@@ -26,10 +27,12 @@ Options:
 The application is frozen while its data is copied, and then goes on. The new
 version is started on the copy, in networks without a way out, without published
 ports, and without the labels that proxies and schedulers look at. Afterwards
-the copy is removed.
+the copy is removed. What is not copied is mounted read-only.
 
-Services that use the network of the host, that are privileged or that control
-Docker cannot be kept apart like that, and are refused.
+An application is refused when a copy of it could reach anything else: through
+the network, processes or rights of the machine or of another container, or
+through a socket, pipe or device in what is mounted and not copied. So is one
+with a setting that volumeback does not know.
 
 Example:
   volumeback try nextcloud

@@ -29,7 +29,7 @@ Examples:
 
 Environment:
   VOLUMEBACK_IMAGE  the image that copies the volumes, instead of Debian 13. It
-                    needs bash and the GNU versions of tar, cp, du, df and find
+                    needs bash, perl and the GNU versions of tar, cp, du, df and find
   XDG_STATE_HOME    where the record of every update is kept
   DOCKER_HOST and the other variables of docker work as always
 
@@ -52,17 +52,22 @@ What happens:
   4. If it does not, the old version and its data come back.
 
 Change the version in the Compose file first, or use a tag that moves, such as
-latest. The old version is recognized by its containers. Services that are built
-have to be built first, with docker compose build.
+latest. The old version is recognized by its containers. For services that are
+built say --build instead of docker compose build, which can make Docker drop the
+old image. A service of the file that has no container yet is started too, as
+docker compose up does.
 
-Folders of the machine that the application can write to are not copied by
-themselves: --copy or --skip has to be said for each. A volume can be skipped as
-well. What is skipped keeps what the new version did to it.
+Folders of the machine that the old or the new version can write to are not
+copied by themselves: --copy or --skip has to be said for each. A volume can be
+skipped as well. What is skipped keeps what the new version did to it. Before the
+application stops, everything but the content of a folder is put beside it for a
+moment, to see that its file system can take it back.
 
 The images and the copies stay until volumeback clean removes them.
 
 --dry-run may fetch the image that measures the volumes, and changes nothing
-else. It does not know yet whether the new images exist.
+else. It does not know yet whether the new images exist, and does not try whether
+folders can be put back.
 
 Examples:
   volumeback update nextcloud
@@ -73,10 +78,12 @@ const TRY_HELP: &str = "\
 The application is frozen while its data is copied, and then goes on. The new
 version is started on the copy, in networks without a way out, without published
 ports, and without the labels that proxies and schedulers look at. Afterwards
-the copy is removed.
+the copy is removed. What is not copied is mounted read-only.
 
-Services that use the network of the host, that are privileged or that control
-Docker cannot be kept apart like that, and are refused.
+An application is refused when a copy of it could reach anything else: through
+the network, processes or rights of the machine or of another container, or
+through a socket, pipe or device in what is mounted and not copied. So is one
+with a setting that volumeback does not know.
 
 Example:
   volumeback try nextcloud";
@@ -85,9 +92,11 @@ const BACK_HELP: &str = "\
 Goes back to the version and the data of before the last update. What was
 written since is copied first, so that this can be undone too: --to with the
 name that is shown at the end. The copy is compared with its digest before
-anything is replaced.
+anything is replaced. When the Compose file no longer shows what runs now, only
+the data of now is kept and not its settings.
 
-After an interrupted run this command finishes or undoes that run.
+After an interrupted run this command finishes or undoes that run. volumeback
+close ends it without changing anything.
 
 Examples:
   volumeback back nextcloud --yes
@@ -112,9 +121,18 @@ Examples:
   volumeback list nextcloud
   volumeback list --json";
 
+const CLOSE_HELP: &str = "\
+For when volumeback back cannot finish an interrupted run. It starts, stops and
+writes nothing. Copies that are complete are kept, and volumeback back --to goes
+back to them later.
+
+Example:
+  volumeback close nextcloud --yes";
+
 const CLEAN_HELP: &str = "\
 Removes the copies that volumeback made, and the names that kept their images.
-The copy that volumeback back would use stays, unless --all is said.
+The copy that volumeback back would use stays, and so does what going back put
+aside, unless --all is said.
 
 Example:
   volumeback clean nextcloud --yes";
@@ -144,6 +162,9 @@ enum Command {
     /// Remove copies that are no longer needed
     #[command(after_help = CLEAN_HELP)]
     Clean(Clean),
+    /// End an interrupted run and leave the application as it is
+    #[command(after_help = CLOSE_HELP)]
+    Close(Close),
     /// Print the completion script for a shell
     Completions { shell: clap_complete::Shell },
     /// Print the manual page of the program or of one command
@@ -157,6 +178,7 @@ enum Page {
     Update,
     Back,
     Clean,
+    Close,
 }
 
 impl Page {
@@ -167,6 +189,7 @@ impl Page {
             Self::Update => "update",
             Self::Back => "back",
             Self::Clean => "clean",
+            Self::Close => "close",
         }
     }
 }
@@ -215,6 +238,9 @@ struct Change {
     /// Use the images that are on this machine and fetch none
     #[arg(long)]
     no_pull: bool,
+    /// Build the services that are built, instead of docker compose build
+    #[arg(long)]
+    build: bool,
     /// Accept a database that does not start on the data of the old one
     #[arg(long)]
     allow_major: bool,
@@ -256,11 +282,21 @@ struct Back {
 }
 
 #[derive(Debug, Args)]
+struct Close {
+    /// The name of the Compose project
+    #[arg(value_name = "APPLICATION", value_parser = application)]
+    application: String,
+    /// Close without asking
+    #[arg(long, short)]
+    yes: bool,
+}
+
+#[derive(Debug, Args)]
 struct Clean {
     /// The name of the Compose project
     #[arg(value_name = "APPLICATION", value_parser = application)]
     application: String,
-    /// Also remove the copy that volumeback back would use
+    /// Also remove what volumeback back would use or has put aside
     #[arg(long)]
     all: bool,
     /// Remove without asking
@@ -303,7 +339,10 @@ impl Change {
                 copy: self.copy,
                 skip: self.skip,
             },
-            is_offline: self.no_pull,
+            images: update::Images {
+                is_offline: self.no_pull,
+                builds: self.build,
+            },
             allows_major: self.allow_major,
             is_dry,
         };
@@ -406,6 +445,7 @@ fn dispatch(command: Command, talk: &Talk) -> Outcome<()> {
             };
             clean::run(&session(asked.application), request)
         }
+        Command::Close(asked) => back::close(&session(asked.application), asked.yes),
         Command::Completions { .. } | Command::Man { .. } => Ok(()),
     }
 }

@@ -31,6 +31,14 @@ pub struct Container {
     pub host_config: HostConfig,
     #[serde(default)]
     pub mounts: Vec<Mount>,
+    #[serde(default)]
+    pub network_settings: NetworkSettings,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct NetworkSettings {
+    pub networks: Option<BTreeMap<String, serde_json::Value>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -78,6 +86,21 @@ pub struct Healthcheck {
 pub struct HostConfig {
     pub restart_policy: RestartPolicy,
     pub port_bindings: Option<BTreeMap<String, Option<Vec<Binding>>>>,
+    pub network_mode: String,
+    pub pid_mode: String,
+    pub ipc_mode: String,
+    #[serde(rename = "UTSMode")]
+    pub uts_mode: String,
+    pub userns_mode: String,
+    pub cgroupns_mode: String,
+    pub privileged: bool,
+    pub cap_add: Option<Vec<String>>,
+    pub security_opt: Option<Vec<String>>,
+    pub extra_hosts: Option<Vec<String>>,
+    pub links: Option<Vec<String>>,
+    pub volumes_from: Option<Vec<String>>,
+    pub devices: Option<Vec<serde_json::Value>>,
+    pub device_requests: Option<Vec<serde_json::Value>>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -289,6 +312,11 @@ pub fn inspect(docker: &Docker, filter: &[&str]) -> Outcome<Vec<Container>> {
         return crate::docker::parse(&arguments, &answer.output);
     }
     docker.read(&arguments)
+}
+
+pub fn has_volume(docker: &Docker, name: &str) -> Outcome<bool> {
+    let names = docker.run(&["volume", "ls", "--format", "{{.Name}}"])?;
+    Ok(names.lines().any(|line| line.trim() == name))
 }
 
 #[derive(Debug, Clone, Deserialize)]

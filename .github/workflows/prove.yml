@@ -20,19 +20,15 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 3
       matrix:
         run:
-          - make prove FAULT=good_update
-          - make prove FAULT=before_a_command_of_a_bad
-          - make prove FAULT=during_a_command
-          - make prove FAULT=after_a_command_of_a_bad
-          - make prove FAULT=a_command_that_fails
-          - make prove FAULT=docker_that_stops
-          - make prove FAULT=a_request_to_stop
+          - make prove FAULT="good_update a_request_to_stop"
+          - make prove FAULT=a_bad_update
+          - make prove FAULT="a_command_that_fails docker_that_stops"
+          - make prove FAULT=a_way_back
           - make prove-databases
-          - make prove-full-disk
-          - cargo bench
+          - make prove-full-disk bench
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,6 +37,6 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: $RUN
+      - run: bash -c "$RUN"
         env:
           RUN: ${{ matrix.run }}

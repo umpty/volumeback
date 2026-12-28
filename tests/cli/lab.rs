@@ -69,7 +69,7 @@ pub(crate) struct Answer {
 }
 
 impl Answer {
-    fn of(output: &Output) -> Self {
+    pub(crate) fn of(output: &Output) -> Self {
         let answer = Self {
             code: output.status.code(),
             out: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -208,12 +208,51 @@ impl Lab {
         arguments
     }
 
+    pub(crate) fn fast_back(&self) -> Vec<&str> {
+        vec![
+            "back",
+            &self.name,
+            "--yes",
+            "--settle",
+            "1s",
+            "--timeout",
+            "30s",
+        ]
+    }
+
     /// Everything about the content of a volume that has to come back.
     pub(crate) fn fingerprint(&self, volume: &str) -> String {
         fingerprint(&format!(
             "type=volume,source={}_{volume},target=/x,readonly",
             self.name
         ))
+    }
+
+    pub(crate) fn folder(&self, name: &str) -> String {
+        fingerprint(&format!(
+            "type=bind,source={},target=/x,readonly",
+            self.path(name).display()
+        ))
+    }
+
+    /// An image for the copying container in which some programs misbehave.
+    pub(crate) fn helper_image(&self, name: &str, lines: &str) -> String {
+        let image = format!("volumeback-test/{name}:{}", self.name);
+        let folder = self.path(name);
+        fs::create_dir(&folder).expect("a folder");
+        let text = format!(
+            "FROM debian:trixie-slim\nLABEL volumeback.app={}\n{lines}\n",
+            self.name
+        );
+        write(&folder.join("Dockerfile"), &text);
+        docker(&[
+            "build",
+            "--quiet",
+            "--tag",
+            &image,
+            &folder.display().to_string(),
+        ]);
+        image
     }
 
     pub(crate) fn schema(&self) -> String {
@@ -296,21 +335,30 @@ pub(crate) fn image_id(version: &str) -> String {
 /// Names, kinds, modes, owners, sizes, times, links and content, by other means
 /// than volumeback uses.
 pub(crate) fn fingerprint(mount: &str) -> String {
-    const SCRIPT: &str = "cd /x && find . | sort | while read -r name; do \
-        stat -c '%n %F %a %u %g %s %Y %h' \"$name\"; \
-        if [ -L \"$name\" ]; then readlink \"$name\"; elif [ -f \"$name\" ]; then md5sum < \"$name\"; fi; done";
-    docker(&[
+    const SCRIPT: &str = r#"cd /x && find . | sort | while IFS= read -r name; do
+      [ -S "$name" ] && continue
+      if [ -L "$name" ]; then stat -c '%n link %u %g' "$name"; readlink "$name"; continue; fi
+      stat -c '%n %F %a %u %g %s %Y %h' "$name" | sed 's/ directory \(.*\) [0-9]* \([0-9]*\) [0-9]*$/ directory \1 \2/'
+      [ -p "$name" ] && continue
+      [ -f "$name" ] && md5sum < "$name"
+      getfacl -n -p "$name" 2> /dev/null
+      getfattr -d -m user "$name" 2> /dev/null
+    done
+    true"#;
+    let image = format!("{REPOSITORY}:1");
+    let run = [
         "run",
         "--rm",
         "--network",
         "none",
         "--mount",
         mount,
-        "alpine:3.22",
+        &image,
         "sh",
         "-c",
         SCRIPT,
-    ])
+    ];
+    docker(&run)
 }
 
 impl Drop for Lab {
@@ -352,7 +400,7 @@ impl Drop for Lab {
         let images = list(&["image", "ls", "--format", "{{.Repository}}:{{.Tag}}"]);
         for image in images
             .iter()
-            .filter(|image| image.starts_with("volumeback/") && image.contains(&self.name))
+            .filter(|image| image.starts_with("volumeback") && image.contains(&self.name))
         {
             quietly(&["image", "rm", image]);
         }

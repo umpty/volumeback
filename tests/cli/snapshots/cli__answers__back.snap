@@ -23,9 +23,11 @@ Options:
 Goes back to the version and the data of before the last update. What was
 written since is copied first, so that this can be undone too: --to with the
 name that is shown at the end. The copy is compared with its digest before
-anything is replaced.
+anything is replaced. When the Compose file no longer shows what runs now, only
+the data of now is kept and not its settings.
 
-After an interrupted run this command finishes or undoes that run.
+After an interrupted run this command finishes or undoes that run. volumeback
+close ends it without changing anything.
 
 Examples:
   volumeback back nextcloud --yes

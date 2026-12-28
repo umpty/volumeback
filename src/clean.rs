@@ -2,7 +2,7 @@
 
 use crate::change::{Session, versions};
 use crate::problem::{Outcome, Problem, refused};
-use crate::state::{Phase, Point};
+use crate::state::{Phase, Point, Reason};
 use crate::talk::Talk;
 use crate::text::{moment, size};
 
@@ -33,7 +33,13 @@ pub fn run(session: &Session, request: Request) -> Outcome<()> {
     let newest = closed
         .iter()
         .rposition(|(_, phase)| *phase == Phase::Updated);
-    let is_wanted = |index: usize| request.removes_newest || Some(index) != newest;
+    let is_needed = |index: usize| {
+        Some(index) == newest
+            || closed.get(index).is_some_and(|(point, phase)| {
+                point.record.reason == Reason::Back && *phase == Phase::Kept
+            })
+    };
+    let is_wanted = |index: usize| request.removes_newest || !is_needed(index);
     let chosen: Vec<_> = closed
         .iter()
         .enumerate()
@@ -47,8 +53,8 @@ pub fn run(session: &Session, request: Request) -> Outcome<()> {
         })
     };
     if chosen.is_empty() {
-        let kept = if newest.is_some() {
-            " but the one that going back needs. --all removes that too"
+        let kept = if (0..closed.len()).any(is_needed) {
+            " but those that going back and coming here again need. --all removes them too"
         } else {
             ""
         };

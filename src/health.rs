@@ -45,6 +45,21 @@ pub enum Verdict {
     Good(Vec<String>),
     /// The reason.
     Bad(String),
+    /// Everything runs, but not all is as it was.
+    Changed(String),
+}
+
+impl Verdict {
+    /// What somebody has to look at.
+    pub fn trouble(self, app: &str) -> Option<String> {
+        match self {
+            Self::Good(_) => None,
+            Self::Changed(reason) => Some(reason),
+            Self::Bad(reason) => Some(format!(
+                "{reason}. docker compose --project-name {app} ps --all and docker compose --project-name {app} logs show why"
+            )),
+        }
+    }
 }
 
 /// A service to wait for.

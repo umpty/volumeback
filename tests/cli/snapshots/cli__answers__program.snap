@@ -13,6 +13,7 @@ Commands:
   update       Bring in the new version, and the old one back when it does not work
   back         Go back to the version and the data of before an update
   clean        Remove copies that are no longer needed
+  close        End an interrupted run and leave the application as it is
   completions  Print the completion script for a shell
   man          Print the manual page of the program or of one command
   help         Print this message or the help of the given subcommand(s)
@@ -28,7 +29,7 @@ Examples:
 
 Environment:
   VOLUMEBACK_IMAGE  the image that copies the volumes, instead of Debian 13. It
-                    needs bash and the GNU versions of tar, cp, du, df and find
+                    needs bash, perl and the GNU versions of tar, cp, du, df and find
   XDG_STATE_HOME    where the record of every update is kept
   DOCKER_HOST and the other variables of docker work as always
 
