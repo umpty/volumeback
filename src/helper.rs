@@ -30,7 +30,7 @@ const REHEARSE: &str = include_str!("scripts/rehearse.sh");
 const TIDY: &str = include_str!("scripts/tidy.sh");
 const FIND_DOOR: &str = include_str!("scripts/find-door.sh");
 const RESERVE: &str = include_str!("scripts/reserve.sh");
-const DIGEST: &str = "digest /from \"$1\"\n";
+const DIGEST: &str = "digest_of /from \"$1\"\n";
 
 /// What was found at a place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -261,7 +261,11 @@ impl<'a> Helper<'a> {
     pub fn digest(&self, volume: &str, item: &str) -> Outcome<String> {
         let from = mount(&Place::Volume(volume.to_owned()), "/from", true);
         let output = self.run(&[from], DIGEST, &[item])?;
-        Ok(output.trim().to_owned())
+        let digest = output.trim();
+        if !is_digest(digest) {
+            return Err(refused!("the copy {volume} could not be read"));
+        }
+        Ok(digest.to_owned())
     }
 
     /// Replaces what is at a place by a copy and compares the two.
@@ -272,6 +276,11 @@ impl<'a> Helper<'a> {
         place: &Place,
         digest: &str,
     ) -> Outcome<Restored> {
+        if !is_digest(digest) {
+            return Err(refused!(
+                "there is no digest of the copy {volume} to compare with"
+            ));
+        }
         let from = mount(&Place::Volume(volume.to_owned()), "/from", true);
         let to = mount(place, &inside("/to", item), false);
         let output = self.run(&[from, to], RESTORE, &[item, digest])?;

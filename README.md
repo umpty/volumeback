@@ -62,7 +62,7 @@ volumeback try shop
 
 This copies the data, starts the new version on the copy and tells whether it runs. The application goes on, and is only frozen while its data is copied. The copy has no way to the network, no ports, and none of the labels that proxies and schedulers look at, so it sends no mail and gets no visitors.
 
-It is made only of settings that are known to stay inside. An application that uses the network, the processes or the rights of the machine or of another container is refused. So is one that mounts a socket, pipe or device that is not copied, because a program can talk through those even when they are read-only.
+It is made only of settings that are known to stay inside. Devices, extra hosts, external links and the `net.` settings of `sysctls` are left out and named; `links` become names on the network. A trial that fails says what it ran without, and that it had no network. An application that uses the network, the processes or the rights of the machine or of another container is refused. So is one that mounts a socket, pipe or device that is not copied, because a program can talk through those even when they are read-only.
 
 ### Folders
 
@@ -87,7 +87,7 @@ volumeback update shop --check 'curl -fsS http://localhost:8080/status'
 ### What makes it safe
 
 - The application is stopped before the copy is made, and starts again only after both sides were read and compared: names, content, owners, modes, times, links, access lists and extended attributes.
-- It can be interrupted at any moment, also by `kill -9` or a power failure. `volumeback back shop` then finishes or undoes what was going on, and `volumeback list` shows that it has to. When it cannot, because a copy was damaged for example, `volumeback close shop` ends the run and leaves everything as it is.
+- It can be interrupted at any moment, also by `kill -9` or a power failure. `volumeback back shop` then finishes or undoes what was going on, and `volumeback list` shows that it has to. When it cannot, because a copy was damaged for example, `volumeback close shop` ends the run and leaves everything as it is. The copy of a run that was closed while the data was written back is marked as closed halfway in `volumeback list`, and `volumeback clean` keeps it until `--all`.
 - It stops before the first change when the copies do not fit on the disk, when the Compose file changed in more than its images, when another container writes to the same data, and when a new major version of PostgreSQL would not start on the data that is there.
 - When only an owner, mode or time could not be written back, the old version is started all the same, and the message says what to look at.
 - Values of the environment are never printed.

@@ -238,3 +238,129 @@ fn a_killed_trial_does_not_leave_the_application_frozen() {
         assert_eq!(lab.leftovers(), Vec::<String>::new());
     }
 }
+
+#[test]
+fn a_trial_cannot_turn_on_ipv6_to_reach_the_machine() {
+    if !has_docker() {
+        return;
+    }
+    let lab = Lab::new("sysctl");
+    let port = 40_000 + std::process::id() % 20_000;
+    let listener = format!("{}-listener", lab.name);
+    let label = format!("volumeback.app={}", lab.name);
+    let script = format!("socat TCP6-LISTEN:{port},fork,reuseaddr SYSTEM:'echo here'");
+    let image = format!("{REPOSITORY}:1");
+    docker(&[
+        "run",
+        "--detach",
+        "--init",
+        "--cpus",
+        "1",
+        "--memory",
+        "64m",
+        "--pids-limit",
+        "50",
+        "--network",
+        "host",
+        "--name",
+        &listener,
+        "--label",
+        &label,
+        &image,
+        "sh",
+        "-c",
+        &script,
+    ]);
+    // Version 2 fails its health check when it reaches anything.
+    let file = |version: &str| {
+        format!(
+            r#"services:
+  web:
+    image: {REPOSITORY}:{version}
+    cpus: 1
+    mem_limit: 256m
+    pids_limit: 200
+    volumes: [data:/data]
+    sysctls: {{net.ipv6.conf.all.disable_ipv6: 0, net.ipv4.ip_local_port_range: "40000 40100"}}
+    command:
+      - sh
+      - -c
+      - |
+        if [ "$$VERSION" = 2 ]; then
+          for round in 1 2 3 4 5; do
+            ping -6 -c 1 -W 1 ff02::1%eth0 > /dev/null 2>&1
+            for address in $$(ip -6 neigh | cut -d' ' -f1); do
+              socat -T 1 - "TCP6:[$$address%eth0]:{port}" < /dev/null | grep here && touch /tmp/reached
+            done
+            sleep 1
+          done
+          [ -f /tmp/reached ] && exit 1
+        fi
+        exec sh /run.sh
+volumes: {{data: {{}}}}
+"#
+        )
+    };
+    lab.compose_file(&file("1"));
+    lab.up();
+    lab.compose_file(&file("2"));
+    let answer = attempt(&lab, &["--timeout", "40s"]);
+    docker(&["rm", "--force", &listener]);
+    assert_eq!(answer.code, Some(0), "{answer:?}");
+    assert!(
+        answer.err.contains("sysctls of the network of web"),
+        "{answer:?}"
+    );
+    assert_eq!(lab.leftovers(), Vec::<String>::new());
+}
+
+#[test]
+fn a_link_becomes_a_name_and_a_failure_says_what_was_missing() {
+    if !has_docker() {
+        return;
+    }
+    let lab = Lab::new("links");
+    let file = |version: &str| {
+        format!(
+            r#"services:
+  web:
+    image: {REPOSITORY}:{version}
+    cpus: 1
+    mem_limit: 256m
+    pids_limit: 200
+    volumes: [data:/data]
+    links: ["cache:database"]
+    extra_hosts: ["elsewhere:192.0.2.7"]
+    command:
+      - sh
+      - -c
+      - |
+        if [ "$$VERSION" = 2 ]; then
+          getent hosts database || exit 1
+        fi
+        exec sh /run.sh
+  cache:
+    image: {REPOSITORY}:1
+    cpus: 1
+    mem_limit: 256m
+    pids_limit: 200
+    volumes: [cache:/data]
+volumes: {{data: {{}}, cache: {{}}}}
+"#
+        )
+    };
+    lab.compose_file(&file("1"));
+    lab.up();
+    lab.compose_file(&file("2"));
+    let good = attempt(&lab, &[]);
+    assert_eq!(good.code, Some(0), "{good:?}");
+    lab.compose_file(&file("3"));
+    let bad = attempt(&lab, &["--timeout", "3s"]);
+    assert_eq!(bad.code, Some(1), "{bad:?}");
+    assert!(
+        bad.err
+            .contains("The trial had no network and ran without extra_hosts of web"),
+        "{bad:?}"
+    );
+    assert_eq!(lab.leftovers(), Vec::<String>::new());
+}

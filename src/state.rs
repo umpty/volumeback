@@ -54,13 +54,16 @@ pub enum Phase {
     Abandoned,
     /// A copy made before going back, which is complete.
     Kept,
+    /// A complete copy, from a run that was closed while the data was being
+    /// put back, so that the data of the application may be incomplete.
+    Halfway,
 }
 
 impl Phase {
     pub fn is_open(self) -> bool {
         !matches!(
             self,
-            Self::Updated | Self::Returned | Self::Abandoned | Self::Kept
+            Self::Updated | Self::Returned | Self::Abandoned | Self::Kept | Self::Halfway
         )
     }
 
@@ -78,6 +81,7 @@ impl Phase {
             Self::Returned => "returned",
             Self::Abandoned => "abandoned",
             Self::Kept => "kept",
+            Self::Halfway => "halfway",
         }
     }
 
@@ -95,6 +99,7 @@ impl Phase {
             Self::Returned,
             Self::Abandoned,
             Self::Kept,
+            Self::Halfway,
         ];
         all.into_iter().find(|phase| phase.word() == word)
     }
@@ -594,6 +599,7 @@ pub mod tests {
         for phase in [
             Phase::Started,
             Phase::Kept,
+            Phase::Halfway,
             Phase::Abandoned,
             Phase::Restored,
         ] {

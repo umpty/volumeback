@@ -352,3 +352,18 @@ fn a_damaged_copy_never_replaces_the_data() {
     );
     assert_eq!(lab.leftovers(), Vec::<String>::new());
 }
+
+#[test]
+fn an_update_can_follow_a_back_that_kept_only_the_data() {
+    if !has_docker() {
+        return;
+    }
+    let (lab, _) = updated("again");
+    lab.compose_file(&Lab::plain("2").replace("    restart", "    hostname: other\n    restart"));
+    let back = lab.run(&["back", &lab.name, "--yes"]);
+    assert_eq!(back.code, Some(0), "{back:?}");
+    lab.compose_file(&Lab::plain("2"));
+    let answer = lab.update(&[]);
+    assert_eq!(answer.code, Some(0), "{answer:?}");
+    assert_eq!(lab.image(), image_id("2"));
+}

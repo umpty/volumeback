@@ -132,7 +132,7 @@ Example:
 const CLEAN_HELP: &str = "\
 Removes the copies that volumeback made, and the names that kept their images.
 The copy that volumeback back would use stays, and so does what going back put
-aside, unless --all is said.
+aside and the copy of a run that close ended, unless --all is said.
 
 Example:
   volumeback clean nextcloud --yes";

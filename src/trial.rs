@@ -153,9 +153,7 @@ fn work(
         closed,
     )?;
     check_doors(helper, &given)?;
-    if !dropped.is_empty() {
-        Talk::note(&format!("the copy runs without {}", list(&dropped)));
-    }
+    say_dropped(&dropped);
     for (image, name) in named.values() {
         docker.run(&["image", "tag", image, name])?;
     }
@@ -186,12 +184,10 @@ fn work(
         .limit
         .unwrap_or(crate::change::LONGEST_START);
     match docker.within(limit, || compose.run(docker, &start)) {
-        Err(Problem::Docker { detail, .. }) => return Ok(Verdict::Bad(detail)),
+        Err(Problem::Docker { detail, .. }) => return Ok(Verdict::Bad(explain(&detail, &dropped))),
         Err(Problem::Late(_)) => {
-            return Ok(Verdict::Bad(format!(
-                "it did not start within {}",
-                duration(limit)
-            )));
+            let late = format!("it did not start within {}", duration(limit));
+            return Ok(Verdict::Bad(explain(&late, &dropped)));
         }
         outcome => outcome?,
     };
@@ -209,7 +205,10 @@ fn work(
             may_end: !was_live(service),
         })
         .collect();
-    let verdict = health::wait(docker, &project, &expected, &request.patience)?;
+    let verdict = match health::wait(docker, &project, &expected, &request.patience)? {
+        Verdict::Bad(reason) => Verdict::Bad(explain(&reason, &dropped)),
+        other => other,
+    };
     // A program of somebody else may have opened one meanwhile.
     check_doors(helper, &given)?;
     if matches!(verdict, Verdict::Good(_)) {
@@ -218,6 +217,25 @@ fn work(
             .step(&format!("it runs after {}", duration(started.elapsed())));
     }
     Ok(verdict)
+}
+
+fn say_dropped(dropped: &[String]) {
+    if !dropped.is_empty() {
+        Talk::note(&format!("the copy runs without {}", list(dropped)));
+    }
+}
+
+/// What else a failed trial may be due to: it was no copy of the whole world.
+fn explain(reason: &str, dropped: &[String]) -> String {
+    let without = if dropped.is_empty() {
+        String::new()
+    } else {
+        format!(" and ran without {}", list(dropped))
+    };
+    format!(
+        "{}. The trial had no network{without}",
+        reason.trim_end_matches('.')
+    )
 }
 
 /// Copies the data while the containers are frozen, so that all of it is of one
@@ -342,7 +360,7 @@ for turn in 1 2 3 4 5; do docker unpause "$@"; sleep 1; done"#;
 }
 
 /// Settings of a service that stay inside its container.
-const KEPT: [&str; 43] = [
+const KEPT: [&str; 42] = [
     "attach",
     "command",
     "configs",
@@ -379,7 +397,6 @@ const KEPT: [&str; 43] = [
     "stdin_open",
     "stop_grace_period",
     "stop_signal",
-    "sysctls",
     "tmpfs",
     "tty",
     "ulimits",
@@ -413,7 +430,7 @@ const LEFT_OUT: [&str; 22] = [
     "cap_add",
 ];
 /// The same, but the new version may miss them.
-const MISSED: [&str; 9] = [
+const MISSED: [&str; 8] = [
     "devices",
     "dns",
     "dns_opt",
@@ -421,7 +438,6 @@ const MISSED: [&str; 9] = [
     "external_links",
     "extra_hosts",
     "gpus",
-    "links",
     "storage_opt",
 ];
 /// The rights that Docker gives by itself, and two that only reach the memory
@@ -528,13 +544,26 @@ fn isolate(
     };
     let mut services = Map::new();
     let mut networks = Map::new();
+    let mut links = Vec::new();
     for name in wanted {
         let Some(asked) = model.service(name).and_then(Value::as_object) else {
             return Err(refused!("{name} is not in the Compose file"));
         };
         let mut service = Map::new();
         for (key, value) in asked {
-            if KEPT.contains(&key.as_str()) {
+            if key == "links" {
+                links.extend(link_names(name, value));
+            } else if key == "sysctls" {
+                let (kept, went) = without_network_settings(value);
+                if went {
+                    mounts
+                        .dropped
+                        .push(format!("sysctls of the network of {name}"));
+                }
+                if !is_nothing(&kept) {
+                    service.insert(key.clone(), kept);
+                }
+            } else if KEPT.contains(&key.as_str()) {
                 service.insert(key.clone(), value.clone());
             } else if MISSED.contains(&key.as_str()) && !is_nothing(value) {
                 mounts.dropped.push(format!("{key} of {name}"));
@@ -564,10 +593,15 @@ fn isolate(
     }
     let Mounts {
         volumes,
-        dropped,
+        mut dropped,
         mut given,
         ..
     } = mounts;
+    for (from, target, alias) in links {
+        if !add_alias(&mut services, &target, &alias) {
+            dropped.push(format!("links of {from}"));
+        }
+    }
     let mut whole =
         json!({"name": project, "services": services, "networks": networks, "volumes": volumes});
     for key in ["configs", "secrets"] {
@@ -589,6 +623,65 @@ fn isolate(
         dropped,
         given,
     })
+}
+
+/// What a link of a service names: the service it reaches, and the name for it.
+fn link_names(from: &str, value: &Value) -> Vec<(String, String, String)> {
+    let all = value.as_array().into_iter().flatten();
+    let names = all.filter_map(Value::as_str);
+    names
+        .map(|link| {
+            let (target, alias) = link.split_once(':').unwrap_or((link, link));
+            (from.to_owned(), target.to_owned(), alias.to_owned())
+        })
+        .collect()
+}
+
+/// Gives a service one more name on every network it is on.
+fn add_alias(services: &mut Map<String, Value>, target: &str, alias: &str) -> bool {
+    let networks = services
+        .get_mut(target)
+        .and_then(|service| service.get_mut("networks"))
+        .and_then(Value::as_object_mut);
+    let Some(networks) = networks.filter(|networks| !networks.is_empty()) else {
+        return false;
+    };
+    for options in networks.values_mut() {
+        if let Some(aliases) = options.get_mut("aliases").and_then(Value::as_array_mut)
+            && !aliases.iter().any(|one| one == alias)
+        {
+            aliases.push(json!(alias));
+        }
+    }
+    true
+}
+
+/// Settings of the network can open ways that the network itself keeps shut:
+/// on Docker before 28 a trial that turns on IPv6 reaches the machine through
+/// the address of its bridge.
+fn without_network_settings(value: &Value) -> (Value, bool) {
+    let is_network = |name: &str| name.trim().starts_with("net.");
+    match value {
+        Value::Object(all) => {
+            let kept: Map<_, _> = all
+                .iter()
+                .filter(|(name, _)| !is_network(name))
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect();
+            let went = kept.len() != all.len();
+            (Value::Object(kept), went)
+        }
+        Value::Array(all) => {
+            let kept: Vec<_> = all
+                .iter()
+                .filter(|one| !one.as_str().is_some_and(is_network))
+                .cloned()
+                .collect();
+            let went = kept.len() != all.len();
+            (Value::Array(kept), went)
+        }
+        other => (other.clone(), false),
+    }
 }
 
 fn services_use(model: &Value, key: &str, name: &str) -> bool {
@@ -939,8 +1032,14 @@ fn way_out(
         .iter()
         .flatten()
         .any(|(_, bound)| bound.is_some());
+    let net_settings = host
+        .sysctls
+        .iter()
+        .flatten()
+        .any(|(name, _)| name.starts_with("net."));
     for (is_open, what) in [
         (host.privileged, "all rights of the machine"),
+        (net_settings, "a setting of the network"),
         (!rights, "more rights"),
         (!options, "less protection"),
         (ports, "a port of the machine"),
@@ -1085,6 +1184,8 @@ mod tests {
             "environment": {"A": "1"}, "external_links": ["db"], "extra_hosts": ["x=host-gateway"],
             "networks": {"front": {"ipv4_address": "10.0.0.9", "aliases": ["shop2"]}},
             "cap_add": ["CAP_IPC_LOCK", "chown"], "privileged": false, "x-note": "y",
+            "sysctls": {"net.ipv6.conf.all.disable_ipv6": 0, "kernel.shm_rmid_forced": 1},
+            "links": ["db:database"],
             "security_opt": ["no-new-privileges:true"], "secrets": [{"source": "key"}]
         }))
         .unwrap();
@@ -1108,22 +1209,25 @@ mod tests {
             web["networks"],
             json!({"front": {"aliases": ["shop", "shop2"]}})
         );
-        assert_eq!(
-            model["services"]["db"]["networks"],
-            json!({"default": {"aliases": []}})
-        );
         assert!(model["services"].get("idle").is_none());
         for network in ["front", "default"] {
             assert_eq!(model["networks"][network], CLOSED.network());
         }
         assert_eq!(model["secrets"], json!({"key": {"file": "/srv/shop/key"}}));
         assert_eq!(given, [Place::Path("/srv/shop/key".into())]);
+        assert_eq!(web["sysctls"], json!({"kernel.shm_rmid_forced": 1}));
+        assert!(!web.contains_key("links"));
+        assert_eq!(
+            model["services"]["db"]["networks"],
+            json!({"default": {"aliases": ["database"]}})
+        );
         assert_eq!(
             dropped,
             [
                 "devices of web",
                 "external_links of web",
-                "extra_hosts of web"
+                "extra_hosts of web",
+                "sysctls of the network of web"
             ]
         );
     }
@@ -1203,6 +1307,17 @@ mod tests {
             assert_eq!(made["services"]["web"]["network_mode"], closed);
             assert!(made["services"]["web"].get("networks").is_none());
         }
+    }
+
+    #[test]
+    fn docker_is_not_believed_about_the_network_settings_either() {
+        let container: Container = serde_json::from_value(json!({
+            "Id": "1", "Name": "/try-web-1", "Image": "x", "State": {"Status": "created"},
+            "Config": {}, "HostConfig": {"NetworkMode": "none", "Sysctls": {"net.ipv6.conf.all.disable_ipv6": "0"}}
+        }))
+        .unwrap();
+        let way = way_out(&container, &[], &["1"], &[], &[]);
+        assert_eq!(way.as_deref(), Some("a setting of the network"));
     }
 
     #[test]
