@@ -23,10 +23,33 @@ pub(crate) fn has_docker() -> bool {
         let is_needed = std::env::var_os("CI").is_some() && cfg!(target_os = "linux");
         assert!(is_there || !is_needed, "these tests need Docker");
         if is_there {
+            ["alpine:3.22", "debian:trixie-slim", "registry:2"]
+                .into_iter()
+                .for_each(fetch);
             build_images();
         }
         is_there
     })
+}
+
+/// Fetches an image once, so that no test depends on a registry later on. A
+/// registry that is busy is asked again.
+fn fetch(image: &str) {
+    const ATTEMPTS: usize = 6;
+    let is_there = |arguments: &[&str]| {
+        let output = Command::new("docker")
+            .args(arguments)
+            .output()
+            .expect("docker runs");
+        output.status.success()
+    };
+    for _ in 0..ATTEMPTS {
+        if is_there(&["image", "inspect", image]) || is_there(&["pull", "--quiet", image]) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(10));
+    }
+    panic!("{image} cannot be fetched");
 }
 
 /// Version 1 is what runs, 2 migrates the data, and 3 migrates it and fails.
