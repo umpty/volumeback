@@ -1,0 +1,21 @@
+---
+source: tests/cli/answers.rs
+expression: out
+---
+End an interrupted run and leave the application as it is
+
+Usage: volumeback close [OPTIONS] <APPLICATION>
+
+Arguments:
+  <APPLICATION>  The name of the Compose project
+
+Options:
+  -y, --yes   Close without asking
+  -h, --help  Print help
+
+For when volumeback back cannot finish an interrupted run. It starts, stops and
+writes nothing. Copies that are complete are kept, and volumeback back --to goes
+back to them later.
+
+Example:
+  volumeback close nextcloud --yes

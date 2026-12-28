@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use crate::app::{App, Container, Image};
+use crate::app::{App, Container, Image, Place};
 use crate::back;
-use crate::change::{LONGEST_START, Moment, Session, down_for, look_into, versions};
+use crate::change::{LONGEST_START, Moment, Session, down_for, versions};
 use crate::choice::{Selection, Wishes, absolute, cannot_read, select};
 use crate::compose::{self, Compose, Model};
 use crate::health::{self, Expected, Patience, Verdict};
@@ -16,6 +16,15 @@ use crate::state::{Phase, Point, Reason};
 use crate::talk::Talk;
 use crate::text::{count, duration, list, moment, quote, size};
 
+/// Where the new images come from.
+#[derive(Debug, Clone, Copy)]
+pub struct Images {
+    /// Use what is on this machine.
+    pub is_offline: bool,
+    /// Build the services that are built.
+    pub builds: bool,
+}
+
 /// What the user asked for.
 #[derive(Debug, Clone)]
 pub struct Request {
@@ -23,7 +32,7 @@ pub struct Request {
     pub previous: Option<String>,
     pub wishes: Wishes,
     pub patience: Patience,
-    pub is_offline: bool,
+    pub images: Images,
     pub allows_major: bool,
     pub is_dry: bool,
 }
@@ -83,9 +92,10 @@ pub fn plan(session: &Session, files: &[String], previous: Option<&str>) -> Outc
     })
 }
 
-/// The services to start with the new version: those that run or did their
-/// work, and those that are new.
-pub fn wanted_services(app: &App, old: &Model, new: &Model) -> Vec<String> {
+/// The services to start with the new version, as docker compose up would: those
+/// that run or did their work, those that have no container yet, and all that
+/// these need.
+pub fn wanted_services(app: &App, new: &Model) -> Vec<String> {
     let of = |name: &str| -> Vec<&Container> {
         app.containers
             .iter()
@@ -93,17 +103,49 @@ pub fn wanted_services(app: &App, old: &Model, new: &Model) -> Vec<String> {
             .collect()
     };
     let services = new.services().map(|(name, _)| name);
-    services
+    let wanted = services
         .filter(|name| {
             let containers = of(name);
-            let is_new = old.service(name).is_none() && !new.has_profile(name);
+            let is_new =
+                containers.is_empty() && !new.has_profile(name) && !new.is_scaled_away(name);
             is_new
                 || containers
                     .iter()
                     .any(|container| container.is_live() || container.is_done())
         })
         .map(str::to_owned)
-        .collect()
+        .collect();
+    new.with_dependencies(wanted)
+}
+
+/// Every place that these services can write to in the new version.
+pub fn writes_of(model: &Model, services: &[String]) -> Outcome<Vec<Place>> {
+    let mut places = Vec::new();
+    for service in services {
+        let lent = model
+            .service(service)
+            .and_then(|service| service.get("volumes_from"));
+        let lent = lent
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten();
+        for lender in lent.filter_map(serde_json::Value::as_str) {
+            if lender.starts_with("container:") {
+                return Err(refused!(
+                    "{service} takes the volumes of {}, which is not part of the application, so its data could not be brought back",
+                    lender.trim_start_matches("container:")
+                ));
+            }
+            let lender = lender.split(':').next().unwrap_or(lender);
+            places.extend(model.places(lender));
+        }
+        places.extend(model.places(service));
+    }
+    Ok(places
+        .into_iter()
+        .filter(|(_, writes)| *writes)
+        .map(|(place, _)| place)
+        .collect())
 }
 
 fn expected(app: &App, services: &[String]) -> Vec<Expected> {
@@ -120,9 +162,31 @@ fn expected(app: &App, services: &[String]) -> Vec<Expected> {
         .collect()
 }
 
-/// Fetches the new images. The names move with them.
-pub fn fetch(session: &Session, plan: &Plan, services: &[String]) -> Outcome<()> {
+/// Builds and fetches the new images. The names move with them.
+pub fn fetch(
+    session: &Session,
+    plan: &Plan,
+    services: &[String],
+    request: &Request,
+) -> Outcome<()> {
     let model = &plan.model;
+    let built: Vec<_> = services
+        .iter()
+        .filter(|name| model.is_built(name))
+        .map(String::as_str)
+        .collect();
+    if request.images.builds && !built.is_empty() {
+        session
+            .docker
+            .talk
+            .step(&format!("building {}", list(&built)));
+        let mut arguments = vec!["build", "--quiet"];
+        arguments.extend(&built);
+        plan.target.run(session.docker, &arguments)?;
+    }
+    if request.images.is_offline {
+        return Ok(());
+    }
     let from_registry = services
         .iter()
         .filter(|name| model.names_image(name) && !model.is_built(name));
@@ -150,7 +214,7 @@ pub fn new_images(
         };
         let image = Image::find(session.docker, &name)?.ok_or_else(|| {
             let hint = if plan.model.is_built(service) {
-                ". Build it first with docker compose build"
+                ". Say --build to build it"
             } else {
                 ""
             };
@@ -244,8 +308,9 @@ pub fn run(session: &Session, request: &Request) -> Outcome<()> {
     let id = session.store.new_id(&session.app)?;
     let helper = Helper::prepare(docker, &session.app, &id, None)?;
     let command = format!("volumeback update {}", session.app);
-    let selection = select(docker, &helper, &plan.app, &request.wishes, &command)?;
-    warn_about_layers(session, &plan.app)?;
+    let more = writes_of(&plan.model, &wanted_services(&plan.app, &plan.model))?;
+    let selection = select(docker, &helper, &plan.app, &more, &request.wishes, &command)?;
+    warn_about_layers(session, &plan)?;
     if request.is_dry {
         return describe(session, &plan, &selection);
     }
@@ -255,7 +320,7 @@ pub fn run(session: &Session, request: &Request) -> Outcome<()> {
         reason: Reason::Update,
         id,
         app: &plan.app,
-        previous: &plan.previous,
+        previous: Some(&plan.previous),
         selection: &selection,
     };
     let mut point = match session.remember(&moment, &helper) {
@@ -313,10 +378,8 @@ fn work(
 ) -> Outcome<Done> {
     let docker = session.docker;
     session.keep_images(point)?;
-    let services = wanted_services(&plan.app, &plan.previous.model, &plan.model);
-    if !request.is_offline {
-        fetch(session, plan, &services)?;
-    }
+    let services = wanted_services(&plan.app, &plan.model);
+    fetch(session, plan, &services, request)?;
     let images = new_images(session, plan, &services)?;
     let lines = changes(plan, &images);
     if lines.is_empty() {
@@ -325,6 +388,7 @@ fn work(
     if !request.allows_major {
         check_databases(session, &plan.app, &images)?;
     }
+    session.rehearse(point, helper)?;
     check_room_again(session, helper, point)?;
 
     docker.talk.step(&format!("stopping {}", session.app));
@@ -357,7 +421,7 @@ fn work(
             }
             Ok(Done::Updated { lines, unchecked })
         }
-        Verdict::Bad(reason) => Err(refused!("{reason}")),
+        Verdict::Bad(reason) | Verdict::Changed(reason) => Err(refused!("{reason}")),
     }
 }
 
@@ -469,6 +533,9 @@ pub fn say_skipped(skipped: &[String]) {
 pub fn abandon(session: &Session, point: &Point) -> Outcome<()> {
     session.docker.signals.be_firm();
     session.restore_names(point)?;
+    if point.record.reason != Reason::Trial {
+        session.tidy_folders(point)?;
+    }
     point.enter(Phase::Abandoned)?;
     session.forget(point)
 }
@@ -497,11 +564,12 @@ fn undo(
             talk.step(&format!("starting {} again: {problem}", session.app));
             let outcome = back::start_again(session, point, helper, &request.patience);
             match outcome {
-                Ok(Verdict::Good(_)) => again(session, problem, since),
-                Ok(Verdict::Bad(reason)) => Problem::Attention(format!(
-                    "the update stopped before the new version started: {problem}. The old version was started again and its data was not touched, but {reason}. {}",
-                    look_into(&session.app)
-                )),
+                Ok(verdict) => match verdict.trouble(&session.app) {
+                    None => again(session, problem, since),
+                    Some(reason) => Problem::Attention(format!(
+                        "the update stopped before the new version started: {problem}. The old version was started again and its data was not touched, but {reason}"
+                    )),
+                },
                 Err(second) => session.stranded(point, &second),
             }
         }
@@ -536,10 +604,9 @@ fn undo(
                 versions(point),
                 moment(point.record.taken)
             );
-            if let Verdict::Bad(reason) = verdict {
+            if let Some(reason) = verdict.trouble(&session.app) {
                 return Problem::Attention(format!(
-                    "the new version did not work: {problem}. {returned}, but {reason}. {}",
-                    look_into(&session.app)
+                    "the new version did not work: {problem}. {returned}, but {reason}"
                 ));
             }
             Talk::done(&format!("{returned}. {}", since.map_or_default(down_for)));
@@ -549,6 +616,12 @@ fn undo(
                 ));
             }
             Talk::done(&log);
+            let bytes = point.record.copies.iter().map(|copy| copy.bytes).sum();
+            Talk::done(&format!(
+                "The copy is still there ({}): volumeback clean {}",
+                size(bytes),
+                session.app
+            ));
             say_skipped(&point.record.skipped);
             match problem {
                 Problem::Signal(_) => problem,
@@ -578,7 +651,7 @@ fn describe(session: &Session, plan: &Plan, selection: &Selection) -> Outcome<()
         "would fetch the images of {} and stop when none is new",
         session.app
     ))?;
-    for service in wanted_services(&plan.app, &plan.previous.model, &plan.model) {
+    for service in wanted_services(&plan.app, &plan.model) {
         said(format!(
             "  {service}: {}",
             plan.model.image(&service).unwrap_or_default()
@@ -604,7 +677,7 @@ fn describe(session: &Session, plan: &Plan, selection: &Selection) -> Outcome<()
 }
 
 /// Files that a container wrote outside every volume are lost with it.
-fn warn_about_layers(session: &Session, app: &App) -> Outcome<()> {
+fn warn_about_layers(session: &Session, plan: &Plan) -> Outcome<()> {
     const PASSING: [&str; 9] = [
         "/tmp",
         "/run",
@@ -616,11 +689,34 @@ fn warn_about_layers(session: &Session, app: &App) -> Outcome<()> {
         "/dev",
         "/root",
     ];
-    for container in app
+    let live = plan
+        .app
         .containers
         .iter()
-        .filter(|container| container.is_live())
-    {
+        .filter(|container| container.is_live());
+    for container in live {
+        // Compose writes these into the container itself.
+        let given = plan.previous.model.service(container.service());
+        let given: Vec<_> = given
+            .and_then(|service| service.get("configs")?.as_array())
+            .into_iter()
+            .flatten()
+            .map(|config| {
+                let target = config.get("target").and_then(serde_json::Value::as_str);
+                target.map_or_else(
+                    || {
+                        format!(
+                            "/{}",
+                            config
+                                .get("source")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("")
+                        )
+                    },
+                    str::to_owned,
+                )
+            })
+            .collect();
         let output = session.docker.run(&["container", "diff", &container.id])?;
         let added: Vec<_> = output
             .lines()
@@ -656,6 +752,7 @@ fn warn_about_layers(session: &Session, app: &App) -> Outcome<()> {
                     && !is_parent(path)
                     && !is_mounted(path)
                     && !is_of_docker(path)
+                    && !given.iter().any(|one| one == *path)
             })
             .collect();
         if let Some(first) = files.first() {

@@ -4,12 +4,14 @@
 //! container reaches them. It has no network, and sees its source read-only.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 use crate::app::{Image, Place};
 use crate::docker::Docker;
 use crate::problem::{Outcome, Problem, refused};
+use crate::text::quote;
 
 /// Debian 13, by digest: the copy is compared with the output of its `tar`.
 const IMAGE: &str =
@@ -19,69 +21,16 @@ const OTHER_IMAGE: &str = "VOLUMEBACK_IMAGE";
 pub const LABEL_APP: &str = "volumeback.app";
 pub const LABEL_POINT: &str = "volumeback.point";
 
-const START: &str = r#"set -euo pipefail
-export LC_ALL=C
-digest() {
-  tar --create --file=- --directory="$1" --sort=name --format=posix \
-    --pax-option="exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime${LESS:-}" \
-    --numeric-owner --acls --xattrs --xattrs-include='*' --xattrs-exclude=security.selinux \
-    --one-file-system -- "$2" | sha256sum | cut -d' ' -f1
-}
-copy() {
-  if [ "$1" = . ]; then cp -a --reflink=auto --one-file-system /from/. /to/
-  else cp -a --reflink=auto "/from/$1" "/to/$1"; fi
-  sync -f /to
-}
-"#;
-
-const MEASURE: &str = r#"
-for path in "$@"; do
-  if [ -f "$path" ]; then kind=file
-  elif [ -d "$path" ]; then kind=folder
-  else echo "other 0 0 1 0"; continue; fi
-  bytes=$({ du --summarize --one-file-system --block-size=1 -- "$path" || true; } 2> /dev/null | cut -f1)
-  inodes=$({ du --summarize --one-file-system --inodes -- "$path" || true; } 2> /dev/null | cut -f1)
-  systems=$({ find "$path" -xdev -printf '%D\n' || true; } 2> /dev/null | sort -u | wc -l)
-  room=$(df --block-size=1 --output=avail -- "$path" | tail -n 1)
-  echo "$kind ${bytes:-0} ${inodes:-0} $systems $room"
-done
-df --block-size=1 --output=avail,iavail,itotal /room | tail -n 1
-"#;
-
-const COPY: &str = r#"
-[ -z "$(ls -A /to)" ] || { echo "the volume for the copy is not empty" >&2; exit 1; }
-copy "$1"
-"#;
-
-const COPY_AND_COMPARE: &str = r#"
-[ -z "$(ls -A /to)" ] || { echo "the volume for the copy is not empty" >&2; exit 1; }
-copy "$1"
-digest /from "$1" > /tmp/from & reading=$!
-digest /to "$1" > /tmp/to
-wait "$reading"
-cat /tmp/from /tmp/to
-"#;
-
-const RESERVE: &str = r#"
-fallocate --length "$1" /to/room 2> /dev/null || head --bytes "$1" /dev/zero > /to/room
-sync -f /to
-"#;
-
-const DIGEST: &str = r#"
-digest /from "$1"
-"#;
-
-const RESTORE: &str = r#"
-[ "$1" != . ] || find /to -xdev -mindepth 1 -delete
-copy "$1"
-digest /to "$1"
-"#;
-
-const COMPARE_ROUGHLY: &str = r#"
-LESS=,delete=mtime
-digest /from "$1"
-digest /to "$1"
-"#;
+const COMMON: &str = include_str!("scripts/common.sh");
+const MEASURE: &str = include_str!("scripts/measure.sh");
+const COPY: &str = include_str!("scripts/copy.sh");
+const COPY_AND_COMPARE: &str = include_str!("scripts/copy-and-compare.sh");
+const RESTORE: &str = include_str!("scripts/restore.sh");
+const REHEARSE: &str = include_str!("scripts/rehearse.sh");
+const TIDY: &str = include_str!("scripts/tidy.sh");
+const FIND_DOOR: &str = include_str!("scripts/find-door.sh");
+const RESERVE: &str = include_str!("scripts/reserve.sh");
+const DIGEST: &str = "digest /from \"$1\"\n";
 
 /// What was found at a place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,7 +123,7 @@ impl<'a> Helper<'a> {
         for mount in mounts {
             command.extend(["--mount", mount]);
         }
-        let script = format!("{START}{script}");
+        let script = format!("{COMMON}\n{script}");
         command.extend([
             "--entrypoint",
             "bash",
@@ -208,7 +157,20 @@ impl<'a> Helper<'a> {
             .ok_or_else(|| refused!("the size of the volumes cannot be read: {}", output.trim()))
     }
 
-    /// Copies a place into a fresh volume, without looking at the result.
+    /// The size of a place, or nothing when there is no such thing yet.
+    pub fn measure_if_there(&self, place: &Place) -> Outcome<Option<Size>> {
+        match self.measure(&[place]) {
+            Ok((sizes, _)) => Ok(sizes.first().copied()),
+            Err(Problem::Docker { detail, .. })
+                if matches!(place, Place::Path(_)) && detail.contains("does not exist") =>
+            {
+                Ok(None)
+            }
+            Err(problem) => Err(problem),
+        }
+    }
+
+    /// Copies a place into a fresh volume, without comparing.
     pub fn copy(&self, place: &Place, item: &str, volume: &str) -> Outcome<()> {
         self.run(&Self::pair(place, item, volume), COPY, &[item])?;
         Ok(())
@@ -218,18 +180,74 @@ impl<'a> Helper<'a> {
     /// digest they share.
     pub fn copy_and_compare(&self, place: &Place, item: &str, volume: &str) -> Outcome<String> {
         let output = self.run(&Self::pair(place, item, volume), COPY_AND_COMPARE, &[item])?;
-        let digests: Vec<_> = output.split_whitespace().collect();
-        match digests[..] {
-            [from, to] if from == to && is_digest(from) => Ok(from.to_owned()),
-            [from, to] if is_digest(from) && is_digest(to) => Err(refused!(
-                "the copy of {} is not equal to it, so something still writes to it or the disk is not to be trusted",
-                place.name()
+        let (verdict, detail) = verdict_of(&output);
+        let name = place.name();
+        match verdict {
+            "equal" if is_digest(detail) => Ok(detail.to_owned()),
+            "attributes" => Err(refused!(
+                "the content of {name} was copied, but the owner, mode, time or an attribute of {} could not be",
+                quote(detail)
             )),
-            _ => Err(refused!(
-                "the copy of {} could not be compared",
-                place.name()
+            _ if detail.is_empty() => Err(refused!(
+                "the copy of {name} is not equal to it, so something still writes to it"
             )),
+            _ => Err(refused!("the copy of {name} is not equal to it: {detail}")),
         }
+    }
+
+    /// Puts everything but the content of a folder beside it, and says what did
+    /// not come back equal there.
+    pub fn rehearse(&self, place: &Place, item: &str) -> Outcome<Option<String>> {
+        let output = self.run(
+            &Self::beside(place, item, true),
+            REHEARSE,
+            &[item, &self.trial_name()],
+        )?;
+        match verdict_of(&output) {
+            ("equal", _) => Ok(None),
+            (_, detail) => Ok(Some(detail.to_owned())),
+        }
+    }
+
+    /// Removes what a killed rehearsal left.
+    pub fn tidy(&self, place: &Place, item: &str) -> Outcome<()> {
+        self.run(
+            &Self::beside(place, item, false),
+            TIDY,
+            &[&self.trial_name()],
+        )?;
+        Ok(())
+    }
+
+    fn trial_name(&self) -> String {
+        format!(".volumeback-{}", self.point)
+    }
+
+    fn beside(place: &Place, item: &str, reads: bool) -> Vec<String> {
+        let parent = Path::new(place.name()).parent().unwrap_or(Path::new("/"));
+        let parent = Place::Path(parent.to_string_lossy().into_owned());
+        let mut mounts = vec![mount(&parent, "/beside", false)];
+        if item == WHOLE {
+            mounts.push(mount(place, "/inside", false));
+        }
+        if reads {
+            mounts.push(mount(place, &inside("/from", item), true));
+        }
+        mounts
+    }
+
+    /// The first socket, pipe or device below any of these places. Mounting them
+    /// read-only does not keep a program from talking through one.
+    pub fn find_door(&self, places: &[Place]) -> Outcome<Option<(Place, String)>> {
+        for place in places {
+            let output = self.run(&[mount(place, "/place", true)], FIND_DOOR, &["/place"])?;
+            if !output.trim().is_empty() {
+                let first = output.lines().next().unwrap_or_default();
+                let path = first.strip_prefix("/place").unwrap_or(first).to_owned();
+                return Ok(Some((place.clone(), path)));
+            }
+        }
+        Ok(None)
     }
 
     /// Fills a volume with room that can be given back when the disk is full.
@@ -246,42 +264,59 @@ impl<'a> Helper<'a> {
         Ok(output.trim().to_owned())
     }
 
-    /// Replaces what is at a place by a copy, and returns the digest of what is
-    /// there afterwards.
-    pub fn restore(&self, volume: &str, item: &str, place: &Place) -> Outcome<String> {
+    /// Replaces what is at a place by a copy and compares the two.
+    pub fn restore(
+        &self,
+        volume: &str,
+        item: &str,
+        place: &Place,
+        digest: &str,
+    ) -> Outcome<Restored> {
         let from = mount(&Place::Volume(volume.to_owned()), "/from", true);
-        let target = if item == WHOLE {
-            "/to".to_owned()
-        } else {
-            format!("/to/{item}")
-        };
-        let output = self.run(&[from, mount(place, &target, false)], RESTORE, &[item])?;
-        Ok(output.trim().to_owned())
-    }
-
-    /// Whether a place is equal to a copy in everything but the parts of a
-    /// second in its times, which some file systems do not keep.
-    pub fn is_roughly_equal(&self, volume: &str, item: &str, place: &Place) -> Outcome<bool> {
-        let from = mount(&Place::Volume(volume.to_owned()), "/from", true);
-        let target = if item == WHOLE {
-            "/to".to_owned()
-        } else {
-            format!("/to/{item}")
-        };
-        let to = mount(place, &target, true);
-        let output = self.run(&[from, to], COMPARE_ROUGHLY, &[item])?;
-        let digests: Vec<_> = output.split_whitespace().collect();
-        Ok(matches!(digests[..], [from, to] if from == to && is_digest(from)))
+        let to = mount(place, &inside("/to", item), false);
+        let output = self.run(&[from, to], RESTORE, &[item, digest])?;
+        let (verdict, detail) = verdict_of(&output);
+        Ok(match verdict {
+            "equal" => Restored::Equal,
+            "roughly" => Restored::Roughly,
+            "attributes" => Restored::OnlyContent(detail.to_owned()),
+            _ => Restored::Different(detail.to_owned()),
+        })
     }
 
     fn pair(place: &Place, item: &str, volume: &str) -> [String; 2] {
-        let source = if item == WHOLE {
-            "/from".to_owned()
-        } else {
-            format!("/from/{item}")
-        };
         let to = Place::Volume(volume.to_owned());
-        [mount(place, &source, true), mount(&to, "/to", false)]
+        [
+            mount(place, &inside("/from", item), true),
+            mount(&to, "/to", false),
+        ]
+    }
+}
+
+/// How a place compares with the copy that was written back to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Restored {
+    Equal,
+    /// Equal but for the parts of a second in its times.
+    Roughly,
+    /// Every byte is back. Names something whose owner, mode, time or attribute
+    /// is not.
+    OnlyContent(String),
+    Different(String),
+}
+
+/// The first line of a script, and what follows.
+fn verdict_of(output: &str) -> (&str, &str) {
+    let (verdict, detail) = output.split_once('\n').unwrap_or((output, ""));
+    (verdict.trim(), detail.trim())
+}
+
+/// A single file is mounted below the folder that a script works on.
+fn inside(folder: &str, item: &str) -> String {
+    if item == WHOLE {
+        folder.to_owned()
+    } else {
+        format!("{folder}/{item}")
     }
 }
 

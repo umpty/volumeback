@@ -259,7 +259,7 @@ fn mounts(asked: &Value, model: &Model) -> Vec<(Option<String>, String)> {
             let is_volume = text(mount, "type").as_deref() == Some("volume");
             let source = text(mount, "source").map(|source| {
                 if is_volume {
-                    volume_name(model, &source)
+                    model.volume_name(&source)
                 } else {
                     source
                 }
@@ -267,15 +267,6 @@ fn mounts(asked: &Value, model: &Model) -> Vec<(Option<String>, String)> {
             Some((source, text(mount, "target")?))
         })
         .collect()
-}
-
-/// The name in Docker of a volume in a Compose file.
-pub fn volume_name(model: &Model, key: &str) -> String {
-    let volume = model.0.get("volumes").and_then(|all| all.get(key));
-    let name = volume
-        .and_then(|volume| volume.get("name"))
-        .and_then(Value::as_str);
-    name.unwrap_or(key).to_owned()
 }
 
 fn ports(asked: &Value) -> BTreeSet<(String, String)> {

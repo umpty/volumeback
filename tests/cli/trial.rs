@@ -46,9 +46,32 @@ fn a_trial_reaches_nothing_outside() {
     }
     let lab = Lab::new("reach");
     std::fs::create_dir(lab.path("photos")).unwrap();
-    let listener = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let port = listener.local_addr().unwrap().port();
+    // Listens on every address of the machine that runs Docker.
+    let port = 40_000 + std::process::id() % 20_000;
+    let listener = format!("{}-listener", lab.name);
+    let label = format!("volumeback.app={}", lab.name);
+    let script = format!("while :; do echo here | nc -l -p {port}; done");
+    docker(&[
+        "run",
+        "--detach",
+        "--init",
+        "--cpus",
+        "1",
+        "--memory",
+        "64m",
+        "--pids-limit",
+        "50",
+        "--network",
+        "host",
+        "--name",
+        &listener,
+        "--label",
+        &label,
+        "alpine:3.22",
+        "sh",
+        "-c",
+        &script,
+    ]);
     // Version 2 fails its health check when it reaches anything.
     let file = |version: &str| {
         format!(
@@ -69,10 +92,12 @@ fn a_trial_reaches_nothing_outside() {
       - -c
       - |
         if [ "$$VERSION" = 2 ]; then
-          for address in host.docker.internal 172.17.0.1 10.213.77.1 1.1.1.1; do
-            nc -w 1 $$address {port} < /dev/null && touch /tmp/reached
-            nc -w 1 $$address 53 < /dev/null && touch /tmp/reached
+          bridge=$$(hostname -i | sed 's/[0-9]*$$/1/')
+          for address in host.docker.internal 172.17.0.1 10.213.77.1 "$$bridge" 1.1.1.1; do
+            nc -w 1 $$address {port} < /dev/null | grep here && touch /tmp/reached
+            nc -w 1 -z $$address 53 && touch /tmp/reached
           done
+          getent hosts {name}-fixed || touch /tmp/reached
           touch /photos/x 2> /dev/null && touch /tmp/reached
           [ -f /tmp/reached ] && exit 1
         fi
@@ -85,20 +110,18 @@ volumes: {{data: {{}}}}
     };
     lab.compose_file(&file("1"));
     lab.up();
-    let reaches = docker(&[
-        "exec",
-        &format!("{}-fixed", lab.name),
-        "sh",
-        "-c",
-        &format!("nc -w 2 host.docker.internal {port} < /dev/null && echo yes || echo no"),
-    ]);
-    while listener.accept().is_ok() {}
+    let address = "$(hostname -i | sed 's/[0-9]*$/1/')";
+    let script = format!("nc -w 2 {address} {port} < /dev/null");
+    let heard = docker(&["exec", &format!("{}-fixed", lab.name), "sh", "-c", &script]);
+    assert_eq!(
+        heard, "here\n",
+        "the application itself reaches the machine"
+    );
     lab.compose_file(&file("2"));
     let answer = attempt(&lab, &["--skip", "photos", "--timeout", "40s"]);
     assert_eq!(answer.code, Some(0), "{answer:?}");
     assert!(answer.err.contains("the right to write to"), "{answer:?}");
-    assert!(listener.accept().is_err(), "nothing knocked");
-    println!("the application itself reaches the machine: {reaches}");
+    docker(&["rm", "--force", &listener]);
     assert_eq!(lab.leftovers(), Vec::<String>::new());
 }
 
@@ -108,28 +131,86 @@ fn refuses_what_cannot_be_kept_apart() {
         return;
     }
     let lab = Lab::new("apart");
-    for (extra, reason) in [
-        ("network_mode: host", "network_mode host"),
-        ("privileged: true", "privileged"),
+    let network = format!("{}-net", lab.name);
+    let volume = format!("{}-lent", lab.name);
+    docker(&["network", "create", &network]);
+    docker(&["volume", "create", &volume]);
+    let label = format!("volumeback.app={}", lab.name);
+    let mount = format!("type=volume,source={volume},target=/x");
+    let listen =
+        "socat UNIX-LISTEN:/x/db.sock,unlink-close=0 - < /dev/null & sleep 1; test -S /x/db.sock";
+    let image = format!("{REPOSITORY}:1");
+    let run = [
+        "run", "--rm", "--label", &label, "--mount", &mount, &image, "sh", "-c", listen,
+    ];
+    docker(&run);
+    let cases = [
+        ("network_mode: host".to_owned(), "network_mode host"),
+        ("network_mode: default".to_owned(), "network_mode default"),
+        ("network_mode: bridge".to_owned(), "network_mode bridge"),
+        (format!("network_mode: {network}"), "network_mode"),
+        ("privileged: true".to_owned(), "privileged"),
+        ("cap_add: [NET_ADMIN]".to_owned(), "cap_add"),
+        ("pid: host".to_owned(), "pid host"),
+        ("ipc: host".to_owned(), "ipc host"),
+        ("uts: host".to_owned(), "uts host"),
         (
-            "volumes: [/var/run/docker.sock:/var/run/docker.sock]",
-            "controls Docker",
+            "volumes: [/var/run/docker.sock:/var/run/docker.sock]".to_owned(),
+            "docker.sock",
         ),
-        ("pid: host", "pid host"),
-    ] {
+        (
+            "volumes: [lent:/lent:ro]".to_owned(),
+            "db.sock, a socket, pipe, device",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (extra, reason) in &cases {
         let file = |version: &str| {
             format!(
-                "services:\n  web:\n    image: {REPOSITORY}:{version}\n    cpus: 1\n    mem_limit: 256m\n    pids_limit: 200\n    command: [sh, -c, mkdir /data; exec sh /run.sh]\n    {extra}\n"
+                "services:\n  web:\n    image: {REPOSITORY}:{version}\n    cpus: 1\n    mem_limit: 256m\n    pids_limit: 200\n    \
+                 command: [sh, -c, mkdir /data; exec sh /run.sh]\n    {extra}\nvolumes:\n  lent: {{external: true, name: {volume}}}\n"
             )
         };
         lab.compose_file(&file("1"));
         lab.up();
         lab.compose_file(&file("2"));
         let answer = attempt(&lab, &[]);
-        assert_eq!(answer.code, Some(1), "{extra}: {answer:?}");
-        assert!(answer.err.contains(reason), "{extra}: {answer:?}");
-        assert_eq!(lab.leftovers(), Vec::<String>::new());
+        let is_refused =
+            answer.code == Some(1) && answer.err.contains(reason) && answer.out.is_empty();
+        if !is_refused || !lab.leftovers().is_empty() {
+            wrong.push((extra.clone(), answer, lab.leftovers()));
+        }
     }
+    lab.compose(&["down"]);
+    docker(&["network", "rm", &network]);
+    docker(&["volume", "rm", &volume]);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn looks_at_what_docker_really_made() {
+    if !has_docker() {
+        return;
+    }
+    let lab = Lab::start("made");
+    lab.compose_file(&Lab::plain("2"));
+    let connect = format!(
+        "\"$REAL_DOCKER\" network connect bridge volumeback-try-{}-web-1",
+        lab.name
+    );
+    let output = lab
+        .shimmed(&lab.fast("try", &[]))
+        .env("RUN_BEFORE", "network inspect")
+        .env("RUN", connect)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains("the network bridge, so it is not started"),
+        "{said}"
+    );
+    assert_eq!(lab.leftovers(), Vec::<String>::new());
 }
 
 #[test]

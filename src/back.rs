@@ -4,8 +4,8 @@ use std::io::Write;
 use std::time::Instant;
 
 use crate::app::{App, FILES, Place};
-use crate::change::{Moment, Session, down_for, look_into, versions};
-use crate::choice::{Wishes, select};
+use crate::change::{Moment, Session, down_for, versions};
+use crate::choice::{self, Wishes, select};
 use crate::health::{self, Expected, Patience, Verdict};
 use crate::helper::Helper;
 use crate::problem::{Outcome, Problem, refused};
@@ -122,7 +122,7 @@ fn is_complete(session: &Session, point: &Point, app: &App, patience: &Patience)
     let Ok(plan) = update::plan(session, &files, None) else {
         return Ok(false);
     };
-    let services = update::wanted_services(app, &point.model()?, &plan.model);
+    let services = update::wanted_services(app, &plan.model);
     let was_running = |service: &str| {
         point
             .record
@@ -248,21 +248,17 @@ pub fn start_again(
 }
 
 fn tell_untouched(session: &Session, verdict: Verdict) -> Outcome<()> {
-    match verdict {
-        Verdict::Good(_) => {
-            let line = format!(
-                "{} runs on the version it had, and its data was not touched.",
-                session.app
-            );
-            Talk::done(&line);
-            Ok(())
-        }
-        Verdict::Bad(reason) => Err(Problem::Attention(format!(
-            "{} was started again on the version it had and its data was not touched, but {reason}. {}",
-            session.app,
-            look_into(&session.app)
-        ))),
+    if let Some(reason) = verdict.trouble(&session.app) {
+        return Err(Problem::Attention(format!(
+            "{} was started again on the version it had and its data was not touched, but {reason}",
+            session.app
+        )));
     }
+    Talk::done(&format!(
+        "{} runs on the version it had, and its data was not touched.",
+        session.app
+    ));
+    Ok(())
 }
 
 fn tell_returned(
@@ -277,11 +273,8 @@ fn tell_returned(
         versions(point),
         moment(point.record.taken)
     );
-    if let Verdict::Bad(reason) = verdict {
-        return Err(Problem::Attention(format!(
-            "{returned}, but {reason}. {}",
-            look_into(&session.app)
-        )));
+    if let Some(reason) = verdict.trouble(&session.app) {
+        return Err(Problem::Attention(format!("{returned}, but {reason}")));
     }
     let line = format!("{returned}. {}", since.map_or_default(down_for));
     Talk::done(line.trim_end());
@@ -379,6 +372,13 @@ pub fn run(session: &Session, request: &Request) -> Outcome<()> {
         None if open.is_empty() => find_target(session, request.to.as_deref())?,
         None => return Ok(()),
     };
+    if target.record.is_data_only {
+        return Err(refused!(
+            "of {} only the data is kept, because its settings were not known. It is in {}",
+            target.record.id,
+            volumes_of(&target)
+        ));
+    }
     let app = App::read(docker, &session.app)?;
     let helper = Helper::prepare(
         docker,
@@ -397,6 +397,67 @@ pub fn run(session: &Session, request: &Request) -> Outcome<()> {
         session.release();
     }
     outcome
+}
+
+/// Which volume holds which data.
+fn volumes_of(point: &Point) -> String {
+    let copies = point.record.copies.iter();
+    list(
+        &copies
+            .map(|copy| format!("{} ({})", copy.volume, copy.place.name()))
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// Ends an interrupted run without touching the application or its data. The
+/// copies stay.
+pub fn close(session: &Session, is_sure: bool) -> Outcome<()> {
+    let _lock = session.store.lock(session.docker, &session.app)?;
+    let open = open_points(session)?;
+    if open.is_empty() {
+        tidy(session)?;
+        Talk::done(&format!("No run on {} was interrupted.", session.app));
+        return Ok(());
+    }
+    if !is_sure {
+        let half = open.iter().any(|(_, phase)| *phase == Phase::Restoring);
+        let state = if half {
+            "Its data was being written back and may be incomplete"
+        } else {
+            "Its version and data stay what they are now"
+        };
+        return Err(refused!(
+            "closing leaves {} as it is, running or not. {state}. The copies are kept. Nothing was changed yet. If that is right: volumeback close {} --yes",
+            session.app,
+            session.app
+        ));
+    }
+    for (point, phase) in &open {
+        let is_complete = point.record.copies.iter().all(|copy| copy.digest.is_some());
+        if point.record.reason == Reason::Trial {
+            trial::clean(session, point)?;
+            abandon(session, point)?;
+        } else if *phase == Phase::Preparing {
+            abandon(session, point)?;
+        } else if *phase == Phase::Copying || !is_complete {
+            session.restore_names(point)?;
+            helper_of(session, point)?;
+            session.forget(point)?;
+        } else {
+            session.free_room(point)?;
+            point.enter(Phase::Kept)?;
+            Talk::done(&format!(
+                "The copy of {} is kept in {}. volumeback back {} --to {} goes back to it.",
+                moment(point.record.taken),
+                volumes_of(point),
+                session.app,
+                point.record.id
+            ));
+        }
+    }
+    session.release();
+    Talk::done(&format!("{} was left as it is.", session.app));
+    Ok(())
 }
 
 fn find_target(session: &Session, name: Option<&str>) -> Outcome<Point> {
@@ -479,14 +540,15 @@ fn go(
         match (&aside, is_untouched) {
             (Some((point, helper)), true) => {
                 match start_again(session, point, helper, &request.patience) {
-                    Ok(Verdict::Good(_)) => refused!(
-                        "{problem}. {} runs as before, and nothing was changed",
-                        session.app
-                    ),
-                    Ok(Verdict::Bad(reason)) => Problem::Attention(format!(
-                        "{problem}. The data was not touched, but {reason}. {}",
-                        look_into(&session.app)
-                    )),
+                    Ok(verdict) => match verdict.trouble(&session.app) {
+                        None => refused!(
+                            "{problem}. {} runs as before, and nothing was changed",
+                            session.app
+                        ),
+                        Some(reason) => Problem::Attention(format!(
+                            "{problem}. The data was not touched, but {reason}"
+                        )),
+                    },
                     Err(second) => session.stranded(point, &second),
                 }
             }
@@ -500,13 +562,18 @@ fn go(
     }
     warn_about_files(session, target);
     if let Some((point, _)) = &aside {
-        let line = format!(
-            "What was there until {} is kept: volumeback back {} --to {}",
-            moment(point.record.taken),
-            session.app,
-            point.record.id
-        );
-        Talk::done(&line);
+        let taken = moment(point.record.taken);
+        if point.record.is_data_only {
+            Talk::done(&format!(
+                "The data that was there until {taken} is kept in {}",
+                volumes_of(point)
+            ));
+        } else {
+            Talk::done(&format!(
+                "What was there until {taken} is kept: volumeback back {} --to {}",
+                session.app, point.record.id
+            ));
+        }
     }
     tell_returned(session, target, verdict, Some(since))
 }
@@ -526,36 +593,47 @@ fn set_aside<'a>(
         ),
         problem => problem,
     };
-    if app.containers.is_empty() {
-        return Err(hint(refused!("{} has no containers", session.app)));
-    }
-    let plan = update::plan(session, &[], None).map_err(hint)?;
-    let copied = |place: &Place| target.record.copies.iter().any(|copy| copy.place == *place);
-    let folders = app.places().into_iter().filter(|(place, mounts)| {
-        matches!(place, Place::Path(_)) && mounts.iter().any(|(_, mount)| mount.is_writable)
-    });
-    let (copy, skip): (Vec<_>, Vec<_>) = folders.map(|(place, _)| place).partition(copied);
-    let names = |places: Vec<Place>| places.iter().map(|place| place.name().to_owned()).collect();
-    let mut wishes = Wishes {
-        copy: names(copy),
-        skip: names(skip),
+    // Going back needs only the settings of the old version. Those of the
+    // present one are for coming here again, and its data is kept without them.
+    let previous = if app.containers.is_empty() {
+        None
+    } else {
+        match update::plan(session, &[], None) {
+            Ok(plan) => Some(plan.previous),
+            Err(Problem::Refused(_)) => None,
+            Err(problem) => return Err(problem),
+        }
     };
-    let is_left_out = |place: &&Place| {
+    if previous.is_none() {
+        Talk::note(&format!(
+            "the Compose file does not show what {} runs on now, so only its data is kept and not the settings",
+            session.app
+        ));
+    }
+    let more: Vec<_> = target
+        .record
+        .copies
+        .iter()
+        .map(|copy| copy.place.clone())
+        .collect();
+    let copied = |place: &Place| more.iter().any(|other| choice::is_same(other, place));
+    let left_out = |place: &Place| {
         target
             .record
             .skipped
             .iter()
             .any(|name| name == place.name())
     };
-    let places = app.places();
-    let volumes = places
-        .keys()
-        .filter(|place| matches!(place, Place::Volume(_)));
-    wishes.skip.extend(
-        volumes
-            .filter(is_left_out)
-            .map(|place| place.name().to_owned()),
-    );
+    let mut wishes = Wishes::default();
+    let places = app.places().into_keys().chain(more.clone());
+    for place in places {
+        let name = place.name().to_owned();
+        if matches!(place, Place::Path(_)) && copied(&place) {
+            wishes.copy.push(name);
+        } else if matches!(place, Place::Path(_)) || left_out(&place) {
+            wishes.skip.push(name);
+        }
+    }
 
     let id = session.store.new_id(&session.app)?;
     let helper = Helper::prepare(
@@ -564,14 +642,21 @@ fn set_aside<'a>(
         &id,
         Some(&target.record.helper),
     )?;
-    let selection =
-        select(session.docker, &helper, app, &wishes, "volumeback back").map_err(hint)?;
+    let selection = select(
+        session.docker,
+        &helper,
+        app,
+        &more,
+        &wishes,
+        "volumeback back",
+    )
+    .map_err(hint)?;
     selection.check_room().map_err(hint)?;
     let moment = Moment {
         reason: Reason::Back,
         id,
         app,
-        previous: &plan.previous,
+        previous: previous.as_ref(),
         selection: &selection,
     };
     let mut point = session.remember(&moment, &helper)?;
@@ -593,12 +678,13 @@ fn set_aside<'a>(
             _ => start_again(session, &point, &helper, &request.patience),
         };
         return Err(match undone {
-            Ok(Verdict::Good(_)) => problem,
-            Ok(Verdict::Bad(reason)) => Problem::Attention(format!(
-                "{problem}. {} was started again and its data was not touched, but {reason}. {}",
-                session.app,
-                look_into(&session.app)
-            )),
+            Ok(verdict) => match verdict.trouble(&session.app) {
+                None => problem,
+                Some(reason) => Problem::Attention(format!(
+                    "{problem}. {} was started again and its data was not touched, but {reason}",
+                    session.app
+                )),
+            },
             Err(second) => session.stranded(&point, &second),
         });
     }

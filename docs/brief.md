@@ -45,6 +45,7 @@ Rust: one binary for people without a toolchain, on servers where nothing should
 - `update`: the new version, and the old one with its data when it does not work.
 - `back`: the same way back by hand, later. What was written since is kept as a copy.
 - `clean`: removes copies.
+- `close`: ends an interrupted run that cannot be finished, and leaves everything as it is.
 
 ## Non goals
 
@@ -83,10 +84,12 @@ Measured on a worker of GitHub, which the prove workflow does every week. On 202
 
 - **It is killed.** Every phase is on the disk before the work that it names begins, in room that was reserved for it, so a full disk does not stop the journal. Data is only touched after the copy was compared. Putting data back can be repeated from any point.
 - **Data that somebody wrote.** Going back right after a failure drops what the new version wrote, and says so with the time. Going back later, or after an interruption, needs `--yes` and first keeps the present state as a copy of its own.
-- **Which data.** Every volume that a container of the application can write to, also anonymous ones. A folder of the machine may hold a million photos, so for each one that can be written to `--copy` or `--skip` has to be said. A volume or folder that another container can write to is refused.
-- **The old configuration.** The Compose file may already name the new version. The hash that Compose put on the containers proves whether the file with the old images is what they were started with. When it is not, the update is refused, and `--previous` takes the old file. When another version of Compose started them the hash can differ by itself. Then environment, command, volumes and ports are compared, and a note says so.
+- **Which data.** Every volume that a container of the running version or a service of the new one can write to, also anonymous ones and those of services that only start because others need them. A folder of the machine may hold a million photos, so for each one that can be written to `--copy` or `--skip` has to be said. A volume or folder that another container can write to is refused, and so is a skipped folder inside a copied one.
+- **What a file system cannot keep.** Docker Desktop shares a folder of the Mac without modes of symbolic links and without parts of a second in some times, and forgets an owner that is set through an open file. So owners are set by name, and before the application stops everything but the content of a folder is put beside it and compared. If only metadata is wrong after the real way back, the old version is started and the exit code is 3.
+- **A trial starts from nothing.** Only settings that are known to stay inside a container go into its model, and an unknown one is refused. An internal network of Docker still reaches the machine through the address of its bridge, and with it every open port. So that address is taken away too. What is lent read-only may hold no socket, pipe, device or other file system, before the start and at the end. Then the containers that Docker made are read and judged once more.
+- **The old configuration.** The Compose file may already name the new version. The hash that Compose put on the containers proves whether the file with the old images is what they were started with. When it is not, the update is refused, and `--previous` takes the old file. Going back days later does not need the present settings, so then only the data of now is kept. When another version of Compose started them the hash can differ by itself. Then environment, command, volumes and ports are compared, and a note says so.
 - **Room.** The copies have to fit with something to spare before the application is stopped. Each copy comes with 64 MB of reserved room, which is given back first when going back: on a disk that the new version filled Docker could not even make a container.
-- **Owners, modes, times, links, extended attributes, access lists and sparse files** are kept, and are part of the comparison, except whether a file is sparse and the label of SELinux.
+- **Owners, modes, times, links, extended attributes, access lists and sparse files** are kept, and are part of the comparison, except whether a file is sparse, the mode of a symbolic link and the label of SELinux. Sockets are left out.
 
 ## Deviations
 
@@ -96,8 +99,9 @@ Measured on a worker of GitHub, which the prove workflow does every week. On 202
 ## Done
 
 - A version that fails after it changed the data leaves the old one running, with volumes and folders equal in content, owner, mode, time and links.
-- The same after `kill -9` before, during and after every docker command of an update, and after every one of them failed.
+- The same after `kill -9` before, during and after every docker command of an update, during every one of a way back, and after every one of them failed.
 - PostgreSQL, MySQL, MariaDB and Redis, written to all the time, come back with every row they confirmed.
-- A trial changes nothing about the running application, and nothing outside hears from it.
+- A trial changes nothing about the running application, and reaches nothing: not the machine, not another container, not a socket in what is lent to it.
+- Data that only the new version mounts comes back too.
 - A full disk stops the update before the first change, and one that fills up later leaves the old version running.
 - No value of the environment shows up in any output of the tests.

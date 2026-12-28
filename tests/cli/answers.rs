@@ -16,7 +16,7 @@ fn run(arguments: &[&str]) -> (Option<i32>, String, String) {
 #[test]
 fn help_is_as_agreed() {
     insta::assert_snapshot!("program", run(&["--help"]).1);
-    for command in ["list", "try", "update", "back", "clean"] {
+    for command in ["list", "try", "update", "back", "clean", "close"] {
         let (code, out, _) = run(&[command, "--help"]);
         assert_eq!(code, Some(0));
         insta::assert_snapshot!(command, out);

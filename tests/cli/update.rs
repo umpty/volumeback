@@ -385,3 +385,200 @@ fn fetches_from_a_registry() {
     assert_eq!(good.code, Some(0), "{good:?}");
     assert_eq!(schema, "2");
 }
+
+#[test]
+fn what_only_the_new_version_writes_to_comes_back() {
+    if !has_docker() {
+        return;
+    }
+    let lab = Lab::start("target");
+    let volume = format!("{}-other", lab.name);
+    let label = format!("volumeback.app={}", lab.name);
+    docker(&["volume", "create", &volume]);
+    std::fs::create_dir(lab.path("index")).unwrap();
+    write(&lab.path("index/file"), "precious\n");
+    let mount = format!("type=volume,source={volume},target=/x");
+    let run = [
+        "run",
+        "--rm",
+        "--label",
+        &label,
+        "--mount",
+        &mount,
+        "alpine:3.22",
+        "sh",
+        "-c",
+    ];
+    docker(&[&run[..], &["echo precious > /x/file"]].concat());
+    write(&lab.path("old.yaml"), &Lab::plain("1"));
+    // A service that is only reached through depends_on writes too.
+    let limits = "cpus: 1\n    mem_limit: 256m\n    pids_limit: 200";
+    lab.compose_file(
+        &(Lab::plain("3")
+            .replace("[data:/data]", "[data:/data, ./index:/index, ./new:/new]")
+            .replace("    restart", "    depends_on: {filler: {condition: service_completed_successfully}}\n    restart")
+            .replace(
+                "volumes:\n  data: {}",
+                &format!(
+                    "  filler:\n    image: {REPOSITORY}:2\n    {limits}\n    profiles: [filler]\n    volumes: [other:/other, ./index:/index]\n    \
+                     command: [sh, -c, echo destroyed > /other/file; echo destroyed > /index/file]\nvolumes:\n  data: {{}}\n  other: {{external: true, name: {volume}}}"
+                ),
+            )),
+    );
+    let started = lab.inspect("web", "{{.State.StartedAt}}");
+    let undecided = lab.update(&["--previous", "old.yaml"]);
+    let after_undecided = lab.inspect("web", "{{.State.StartedAt}}");
+    let choice = [
+        "--previous",
+        "old.yaml",
+        "--copy",
+        "index",
+        "--copy",
+        "new",
+        "--timeout",
+        "6s",
+    ];
+    let dry = lab.update(&[&choice[..], &["--dry-run"]].concat());
+    let answer = lab.update(&choice);
+    let kept = docker(&[&run[..], &["cat /x/file"]].concat());
+    let folder = std::fs::read_to_string(lab.path("index/file")).unwrap();
+    lab.compose_file(&Lab::plain("1"));
+    docker(&["volume", "rm", "--force", &volume]);
+
+    assert_eq!(undecided.code, Some(1), "{undecided:?}");
+    assert!(
+        undecided.err.contains("only you can judge") && undecided.err.contains("/index"),
+        "{undecided:?}"
+    );
+    assert_eq!(after_undecided, started);
+    assert!(
+        dry.out.contains(&format!("  {volume} (")) && dry.out.contains("/index ("),
+        "{dry:?}"
+    );
+    assert_eq!(answer.code, Some(1), "{answer:?}");
+    assert!(answer.out.contains("is back on"), "{answer:?}");
+    assert!(answer.out.contains("The copy is still there"), "{answer:?}");
+    assert_eq!(
+        (kept.as_str(), folder.as_str()),
+        ("precious\n", "precious\n")
+    );
+}
+
+#[test]
+fn a_new_service_is_started_and_named() {
+    if !has_docker() {
+        return;
+    }
+    let lab = Lab::start("added");
+    let limits = "cpus: 1\n    mem_limit: 256m\n    pids_limit: 200";
+    let more = format!(
+        "  search:\n    image: {REPOSITORY}:1\n    {limits}\n    volumes: [/data]\n  off:\n    image: {REPOSITORY}:1\n    scale: 0\n  \
+         rare:\n    image: {REPOSITORY}:1\n    profiles: [rare]\nvolumes:"
+    );
+    lab.compose_file(&Lab::plain("2").replace("volumes:\n  data", &format!("{more}\n  data")));
+    let answer = lab.update(&[]);
+    assert_eq!(answer.code, Some(0), "{answer:?}");
+    assert!(answer.out.contains("search is new"), "{answer:?}");
+    assert_eq!(lab.inspect("search", "{{.State.Status}}"), "running");
+    let project = format!("label=com.docker.compose.project={}", lab.name);
+    let names = docker(&[
+        "ps",
+        "--all",
+        "--filter",
+        &project,
+        "--format",
+        "{{.Names}}",
+    ]);
+    assert_eq!(names.lines().count(), 2, "{names}");
+    let back = lab.run(&["back", &lab.name, "--yes"]);
+    assert_eq!(back.code, Some(0), "{back:?}");
+    let names = docker(&[
+        "ps",
+        "--all",
+        "--filter",
+        &project,
+        "--format",
+        "{{.Names}}",
+    ]);
+    assert_eq!(names.lines().count(), 1, "{names}");
+}
+
+#[test]
+fn builds_and_keeps_the_image_from_before() {
+    if !has_docker() {
+        return;
+    }
+    let lab = Lab::new("built");
+    lab.compose_file(&Lab::plain("1").replace(&format!("image: {REPOSITORY}:1"), "build: ."));
+    let source = |version: &str| {
+        let text = format!(
+            "FROM {REPOSITORY}:{version}\nLABEL volumeback.test={}\n",
+            lab.name
+        );
+        write(&lab.path("Dockerfile"), &text);
+    };
+    source("1");
+    lab.up();
+    let before = (lab.image(), lab.fingerprint("data"));
+    source("3");
+    let bad = lab.update(&["--build", "--timeout", "6s"]);
+    let after_bad = (lab.image(), lab.fingerprint("data"));
+    source("2");
+    let good = lab.update(&["--build"]);
+    let schema = lab.schema();
+    let cleaned = lab.run(&["clean", &lab.name, "--all", "--yes"]);
+    lab.compose(&["down", "--volumes", "--rmi", "local"]);
+    assert_eq!(bad.code, Some(1), "{bad:?}");
+    assert_eq!(after_bad, before, "{bad:?}");
+    assert_eq!(good.code, Some(0), "{good:?}");
+    assert_eq!(schema, "2");
+    assert_eq!(cleaned.code, Some(0), "{cleaned:?}");
+}
+
+#[test]
+fn small_things_are_said_once_and_right() {
+    if !has_docker() {
+        return;
+    }
+    let lab = Lab::new("small");
+    std::fs::create_dir(lab.path("real")).unwrap();
+    std::fs::create_dir(lab.path("real/folder")).unwrap();
+    std::os::unix::fs::symlink(lab.path("real"), lab.path("link")).unwrap();
+    let limits = "cpus: 1\n    mem_limit: 256m\n    pids_limit: 200";
+    let file = |version: &str| {
+        Lab::plain(version)
+            .replace("[data:/data]", "[data:/data, ./link/folder:/folder]\n    configs: [note]")
+            .replace(
+                "volumes:\n  data: {}",
+                &format!("  second:\n    image: {REPOSITORY}:{version}\n    {limits}\n    volumes: [/data]\nconfigs: {{note: {{content: text}}}}\nvolumes:\n  data: {{}}"),
+            )
+    };
+    lab.compose_file(&file("1"));
+    lab.up();
+    lab.compose_file(&file("3"));
+    let answer = lab
+        .command(&[
+            "update",
+            &lab.name,
+            "--no-pull",
+            "--timeout",
+            "6s",
+            "--settle",
+            "1s",
+            "--copy",
+            "./folder",
+        ])
+        .current_dir(lab.path("link"))
+        .output()
+        .unwrap();
+    let (out, err) = (
+        String::from_utf8_lossy(&answer.stdout),
+        String::from_utf8_lossy(&answer.stderr),
+    );
+    assert_eq!(answer.status.code(), Some(1), "{out}{err}");
+    assert!(
+        out.contains(&format!("is back on {REPOSITORY}:1 (1.0) with the data")),
+        "{out}{err}"
+    );
+    assert!(!err.contains("outside every volume"), "{out}{err}");
+}

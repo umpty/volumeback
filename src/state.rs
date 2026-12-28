@@ -119,8 +119,10 @@ pub struct Was {
     pub image_id: String,
     pub repo_digests: Vec<String>,
     pub version: Option<String>,
-    /// The name of our own that keeps the image from being cleaned up.
+    /// The name of our own that keeps the image from being cleaned up. Empty
+    /// when only data is kept.
     pub kept: String,
+    pub container: String,
     pub is_running: bool,
     pub health: Option<String>,
 }
@@ -159,6 +161,8 @@ pub struct Record {
     pub overrides: bool,
     pub was: Vec<Was>,
     pub copies: Vec<Copy>,
+    /// The settings are not known, so only the data can be brought back by hand.
+    pub is_data_only: bool,
     /// Places that were left out, as the user asked.
     pub skipped: Vec<String>,
 }
@@ -507,6 +511,7 @@ pub mod tests {
                 copy(Place::Path("/srv/shop/conf".into()), 2, Kind::File, "/conf"),
                 copy(Place::Volume("0a1b".into()), 3, Kind::Folder, "/hidden"),
             ],
+            is_data_only: false,
             skipped: Vec::new(),
         }
     }

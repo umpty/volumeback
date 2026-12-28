@@ -15,6 +15,7 @@ Options:
       --file <FILE>           The Compose file, when it is not where the containers say it is
       --previous <FILE>       The Compose file as it was, when more than the images has changed
       --no-pull               Use the images that are on this machine and fetch none
+      --build                 Build the services that are built, instead of docker compose build
       --allow-major           Accept a database that does not start on the data of the old one
       --timeout <TIME>        How long the application may take to run, such as 90s or 10m. Without
                               it two minutes, or as long as its slowest health check needs
@@ -34,17 +35,22 @@ What happens:
   4. If it does not, the old version and its data come back.
 
 Change the version in the Compose file first, or use a tag that moves, such as
-latest. The old version is recognized by its containers. Services that are built
-have to be built first, with docker compose build.
+latest. The old version is recognized by its containers. For services that are
+built say --build instead of docker compose build, which can make Docker drop the
+old image. A service of the file that has no container yet is started too, as
+docker compose up does.
 
-Folders of the machine that the application can write to are not copied by
-themselves: --copy or --skip has to be said for each. A volume can be skipped as
-well. What is skipped keeps what the new version did to it.
+Folders of the machine that the old or the new version can write to are not
+copied by themselves: --copy or --skip has to be said for each. A volume can be
+skipped as well. What is skipped keeps what the new version did to it. Before the
+application stops, everything but the content of a folder is put beside it for a
+moment, to see that its file system can take it back.
 
 The images and the copies stay until volumeback clean removes them.
 
 --dry-run may fetch the image that measures the volumes, and changes nothing
-else. It does not know yet whether the new images exist.
+else. It does not know yet whether the new images exist, and does not try whether
+folders can be put back.
 
 Examples:
   volumeback update nextcloud

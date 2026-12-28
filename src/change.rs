@@ -3,12 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use crate::app::{App, Container, Image, Place};
+use crate::app::{self, App, Container, Image, Place};
 use crate::choice::{self, Selection, Wanted};
-use crate::compose::{Compose, image_file};
+use crate::compose::{Compose, Model, image_file};
 use crate::docker::Docker;
 use crate::health::{self, Expected, Patience, Verdict};
-use crate::helper::{self, Helper, LABEL_APP, LABEL_POINT, item};
+use crate::helper::{self, Helper, LABEL_APP, LABEL_POINT, Restored, item};
 use crate::previous::Previous;
 use crate::problem::{Outcome, Problem, refused};
 use crate::state::{Copy, Phase, Point, Reason, Record, Store, Was, now};
@@ -35,7 +35,8 @@ pub struct Moment<'m> {
     pub reason: Reason,
     pub id: String,
     pub app: &'m App,
-    pub previous: &'m Previous,
+    /// Nothing when the settings of what runs are not known.
+    pub previous: Option<&'m Previous>,
     pub selection: &'m Selection,
 }
 
@@ -121,20 +122,24 @@ impl Session<'_> {
         } = moment;
         let mut was = Vec::new();
         for (index, container) in app.containers.iter().enumerate() {
-            let image = Image::find(self.docker, &container.image)?.ok_or_else(|| {
-                refused!(
-                    "the image that {} runs on is no longer on this machine, so there would be no way back",
+            let image = Image::find(self.docker, &container.image)?;
+            if image.is_none() && previous.is_some() {
+                return Err(refused!(
+                    "the image that {} runs on is no longer on this machine, so there would be no way back. Docker drops it when docker compose build makes a new one: say --build instead, and volumeback keeps the old one first",
                     container.short_name()
-                )
-            })?;
-            let version = image.version().map(str::to_owned);
+                ));
+            }
+            let kept = previous.map(|_| format!("{KEPT}:{}-{id}-{index}", shorten(&self.app)));
             was.push(Was {
                 service: container.service().to_owned(),
                 image: container.config.image.clone(),
                 image_id: container.image.clone(),
-                repo_digests: image.repo_digests.unwrap_or_default(),
-                version,
-                kept: format!("{KEPT}:{}-{id}-{index}", shorten(&self.app)),
+                version: image.as_ref().and_then(Image::version).map(str::to_owned),
+                repo_digests: image
+                    .and_then(|image| image.repo_digests)
+                    .unwrap_or_default(),
+                kept: kept.unwrap_or_default(),
+                container: container.id.clone(),
                 is_running: container.is_live(),
                 health: container.health().map(str::to_owned),
             });
@@ -157,11 +162,21 @@ impl Session<'_> {
             reason: *reason,
             taken: now(),
             helper: helper.image().to_owned(),
-            compose: previous.compose.clone(),
-            overrides: !previous.images.is_empty(),
+            compose: previous.map_or_else(
+                || Compose {
+                    project: self.app.clone(),
+                    ..Compose::default()
+                },
+                |previous| previous.compose.clone(),
+            ),
+            overrides: previous.is_some_and(|previous| !previous.images.is_empty()),
+            is_data_only: previous.is_none(),
             was,
             copies: copies.collect(),
             skipped: selection.skipped.clone(),
+        };
+        let Some(previous) = previous else {
+            return self.store.create(record, &Model(serde_json::json!({})));
         };
         let point = self.store.create(record, &previous.model)?;
         if point.record.overrides {
@@ -172,7 +187,7 @@ impl Session<'_> {
 
     /// Gives every image of a moment a name of our own.
     pub fn keep_images(&self, point: &Point) -> Outcome<()> {
-        for was in &point.record.was {
+        for was in point.record.was.iter().filter(|was| !was.kept.is_empty()) {
             self.docker
                 .run(&["image", "tag", &was.image_id, &was.kept])?;
         }
@@ -181,8 +196,10 @@ impl Session<'_> {
 
     /// Stops every container of the application and checks that they stopped.
     pub fn stop(&self) -> Outcome<App> {
-        self.docker
-            .run(&["compose", "--project-name", &self.app, "stop"])?;
+        if !App::read(self.docker, &self.app)?.containers.is_empty() {
+            self.docker
+                .run(&["compose", "--project-name", &self.app, "stop"])?;
+        }
         let app = App::read(self.docker, &self.app)?;
         if let Some(live) = app
             .containers
@@ -229,7 +246,7 @@ impl Session<'_> {
     }
 
     pub fn create_volume(&self, name: &str, id: &str) -> Outcome<()> {
-        if self.has_volume(name)? {
+        if app::has_volume(self.docker, name)? {
             return Err(refused!("a volume named {name} exists already"));
         }
         let (app, point) = (
@@ -241,18 +258,43 @@ impl Session<'_> {
         Ok(())
     }
 
-    pub fn has_volume(&self, name: &str) -> Outcome<bool> {
-        let names = self
-            .docker
-            .run(&["volume", "ls", "--format", "{{.Name}}"])?;
-        Ok(names.lines().any(|line| line.trim() == name))
+    /// Removes the image names and copies of a moment, and only those. From the
+    /// first removal on it no longer counts as a moment to go back to.
+    pub fn forget(&self, point: &Point) -> Outcome<()> {
+        self.check_removal(point)?;
+        if point.phase()? != Phase::Abandoned {
+            point.enter(Phase::Abandoned)?;
+        }
+        self.forget_images(point)?;
+        self.drop_copies(point)?;
+        point.remove()
     }
 
-    /// Removes the copies and image names of a moment, and only those.
-    pub fn forget(&self, point: &Point) -> Outcome<()> {
-        self.drop_copies(point)?;
-        let app = App::read(self.docker, &self.app)?;
-        for was in &point.record.was {
+    /// Refuses before the first removal when one of them would fail.
+    fn check_removal(&self, point: &Point) -> Outcome<()> {
+        for copy in &point.record.copies {
+            if !app::has_volume(self.docker, &copy.volume)? {
+                continue;
+            }
+            self.check_owner(&copy.volume, &point.record.id)?;
+            let filter = format!("volume={}", copy.volume);
+            let users =
+                self.docker
+                    .run(&["ps", "--all", "--filter", &filter, "--format", "{{.Names}}"])?;
+            if let Some(user) = users.lines().next() {
+                return Err(refused!(
+                    "the container {user} mounts the copy {}. Nothing of {} was removed",
+                    copy.volume,
+                    point.record.id
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn forget_images(&self, point: &Point) -> Outcome<()> {
+        let users = app::inspect(self.docker, &[])?;
+        for was in point.record.was.iter().filter(|was| !was.kept.is_empty()) {
             if Image::find(self.docker, &was.kept)?.is_none() {
                 continue;
             }
@@ -260,17 +302,21 @@ impl Session<'_> {
             // Docker does not take the last name from an image that runs
             // without this, and then only takes the name. It is not used for
             // any other image, because there it removes the image itself.
-            if app
-                .containers
-                .iter()
-                .any(|c| c.is_live() && c.image == was.image_id)
-            {
+            let is_used = |container: &&Container| container.image == was.image_id;
+            if users.iter().filter(is_used).any(Container::is_live) {
                 arguments.push("--force");
             }
             arguments.push(&was.kept);
-            self.docker.run(&arguments)?;
+            match (self.docker.run(&arguments), users.iter().find(is_used)) {
+                (Err(Problem::Docker { .. }), Some(user)) => Talk::note(&format!(
+                    "the stopped container {} still needs the image {}, so that stays. docker image rm removes it once the container is gone",
+                    user.short_name(),
+                    was.kept
+                )),
+                (outcome, _) => drop(outcome?),
+            }
         }
-        point.remove()
+        Ok(())
     }
 
     /// Gives the reserved room back. That needs none itself.
@@ -288,9 +334,15 @@ impl Session<'_> {
     }
 
     fn remove_volume(&self, name: &str, id: &str) -> Outcome<()> {
-        if !self.has_volume(name)? {
+        if !app::has_volume(self.docker, name)? {
             return Ok(());
         }
+        self.check_owner(name, id)?;
+        self.docker.run(&["volume", "rm", name])?;
+        Ok(())
+    }
+
+    fn check_owner(&self, name: &str, id: &str) -> Outcome<()> {
         let format = format!("{{{{index .Labels \"{LABEL_POINT}\"}}}}");
         let owner = self
             .docker
@@ -300,14 +352,63 @@ impl Session<'_> {
                 "the volume {name} was not made by volumeback, so it stays"
             ));
         }
-        self.docker.run(&["volume", "rm", name])?;
+        Ok(())
+    }
+
+    /// Tries beside every folder whether all but its content can come back
+    /// there, while the application still runs.
+    pub fn rehearse(&self, point: &Point, helper: &Helper) -> Outcome<()> {
+        for copy in &point.record.copies {
+            if matches!(copy.place, Place::Volume(_)) {
+                continue;
+            }
+            let name = copy.place.name();
+            self.docker
+                .talk
+                .step(&format!("trying whether {name} can be put back"));
+            if let Some(what) = helper.rehearse(&copy.place, item(copy.kind))? {
+                return Err(refused!(
+                    "{name} could not be put back as it is: its file system does not keep the owner, mode, time or an attribute of {}. Move the data to a volume, or say --skip {}",
+                    crate::text::quote(&what),
+                    crate::text::quote(name)
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes what a killed rehearsal left beside a folder.
+    pub fn tidy_folders(&self, point: &Point) -> Outcome<()> {
+        if !point
+            .record
+            .copies
+            .iter()
+            .any(|copy| matches!(copy.place, Place::Path(_)))
+        {
+            return Ok(());
+        }
+        let helper = Helper::prepare(
+            self.docker,
+            &self.app,
+            &point.record.id,
+            Some(&point.record.helper),
+        )?;
+        helper.stop()?;
+        for copy in point
+            .record
+            .copies
+            .iter()
+            .filter(|copy| matches!(copy.place, Place::Path(_)))
+        {
+            helper.tidy(&copy.place, item(copy.kind))?;
+        }
         Ok(())
     }
 
     /// Gives every name back to the image that had it.
     pub fn restore_names(&self, point: &Point) -> Outcome<()> {
         for was in &point.record.was {
-            if !can_be_named(&was.image) {
+            if was.kept.is_empty() || !can_be_named(&was.image) {
                 continue;
             }
             let present = Image::find(self.docker, &was.image)?;
@@ -376,6 +477,9 @@ impl Session<'_> {
     ) -> Outcome<Verdict> {
         self.docker.signals.be_firm();
         self.free_room(point)?;
+        if point.record.is_data_only {
+            return self.start_containers(point, with_data, patience);
+        }
         let services: BTreeSet<_> = point
             .record
             .was
@@ -401,9 +505,11 @@ impl Session<'_> {
         create.extend(&services);
         compose.run(self.docker, &create)?;
         let app = self.check_versions(point)?;
-        if with_data {
-            self.restore_data(point, helper, &app)?;
-        }
+        let changed = if with_data {
+            self.restore_data(point, helper, &app)?
+        } else {
+            Vec::new()
+        };
         let running: BTreeSet<_> = point
             .record
             .was
@@ -428,6 +534,50 @@ impl Session<'_> {
             .map(|service| Expected {
                 service: (*service).to_owned(),
                 is_lenient: !was_healthy(point, service),
+                may_end: false,
+            })
+            .collect();
+        let verdict = health::wait(self.docker, &self.app, &expected, patience)?;
+        Ok(match verdict {
+            Verdict::Good(_) if !changed.is_empty() => Verdict::Changed(format!(
+                "every byte is back, and {}",
+                changed.join(", and ")
+            )),
+            verdict => verdict,
+        })
+    }
+
+    /// Starts the containers of a moment whose settings are not known. They were
+    /// only stopped.
+    fn start_containers(
+        &self,
+        point: &Point,
+        with_data: bool,
+        patience: &Patience,
+    ) -> Outcome<Verdict> {
+        if with_data {
+            return Err(refused!(
+                "the settings of {} are not known",
+                point.record.id
+            ));
+        }
+        let running: Vec<_> = point
+            .record
+            .was
+            .iter()
+            .filter(|was| was.is_running)
+            .collect();
+        if running.is_empty() {
+            return Ok(Verdict::Good(Vec::new()));
+        }
+        let mut start = vec!["start"];
+        start.extend(running.iter().map(|was| was.container.as_str()));
+        self.docker.run(&start)?;
+        let expected: Vec<_> = running
+            .iter()
+            .map(|was| Expected {
+                service: was.service.clone(),
+                is_lenient: was.health.as_deref() != Some("healthy"),
                 may_end: false,
             })
             .collect();
@@ -467,7 +617,7 @@ impl Session<'_> {
     /// Reads every copy again, before anything is thrown away for it.
     pub fn check_copies(&self, point: &Point) -> Outcome<()> {
         for copy in &point.record.copies {
-            if !self.has_volume(&copy.volume)? {
+            if !app::has_volume(self.docker, &copy.volume)? {
                 return Err(refused!(
                     "the copy {} of {} is gone, so the data cannot be brought back",
                     copy.volume,
@@ -498,10 +648,10 @@ impl Session<'_> {
         Ok(())
     }
 
-    fn restore_data(&self, point: &Point, helper: &Helper, app: &App) -> Outcome<()> {
+    fn restore_data(&self, point: &Point, helper: &Helper, app: &App) -> Outcome<Vec<String>> {
         let mut targets = Vec::new();
         for copy in &point.record.copies {
-            targets.push((copy, target_of(copy, app)?));
+            targets.push((copy, self.target_of(copy, app)?));
         }
         let places: BTreeSet<_> = targets.iter().map(|(_, place)| place).collect();
         if places.len() != targets.len() {
@@ -534,29 +684,71 @@ impl Session<'_> {
             }
         }
         point.enter(Phase::Restoring)?;
+        let mut changed = Vec::new();
         for (copy, place) in &targets {
             self.docker.talk.step(&format!(
                 "bringing back {}, {}",
                 place.name(),
                 size(copy.bytes)
             ));
-            let digest = helper.restore(&copy.volume, item(copy.kind), place)?;
-            if copy.digest.as_ref() == Some(&digest) {
-                continue;
+            let digest = copy.digest.as_deref().unwrap_or_default();
+            let name = place.name();
+            match helper.restore(&copy.volume, item(copy.kind), place, digest)? {
+                Restored::Equal => {}
+                Restored::Roughly => Talk::note(&format!(
+                    "{name} is back, but its file system keeps some times in whole seconds only"
+                )),
+                Restored::OnlyContent(what) => changed.push(format!(
+                    "the owner, mode, time or an attribute of {} in {name} is not as it was",
+                    crate::text::quote(&what)
+                )),
+                Restored::Different(detail) => {
+                    return Err(refused!(
+                        "{name} is not equal to its copy {} after it was written back {detail}",
+                        copy.volume
+                    ));
+                }
             }
-            if !helper.is_roughly_equal(&copy.volume, item(copy.kind), place)? {
+        }
+        point.enter(Phase::Restored)?;
+        Ok(changed)
+    }
+
+    /// Where the data of a copy belongs now. An anonymous volume has another
+    /// name in every new container, so the container is asked. What only the
+    /// new version mounted belongs where it was.
+    fn target_of(&self, copy: &Copy, app: &App) -> Outcome<Place> {
+        if copy.spots.is_empty() {
+            if let Place::Volume(name) = &copy.place
+                && !app::has_volume(self.docker, name)?
+            {
                 return Err(refused!(
-                    "{} is not equal to its copy {} after it was written back",
-                    place.name(),
-                    copy.volume
+                    "the volume {name} is gone. docker volume create {name} makes it again"
                 ));
             }
-            Talk::note(&format!(
-                "{} is back, but its file system keeps times in whole seconds only",
-                place.name()
-            ));
+            return Ok(copy.place.clone());
         }
-        point.enter(Phase::Restored)
+        let found = copy.spots.iter().find_map(|spot| {
+            let mut containers = app.containers.iter();
+            let container =
+                containers.find(|c| c.service() == spot.service && c.number() == spot.number)?;
+            let mut mounts = container.mounts.iter();
+            mounts
+                .find(|mount| mount.destination == spot.destination)?
+                .place()
+        });
+        match found {
+            Some(place @ Place::Path(_)) if !choice::is_same(&place, &copy.place) => Err(refused!(
+                "the folder {} is mounted from {} now",
+                copy.place.name(),
+                place.name()
+            )),
+            Some(place) => Ok(place),
+            None => Err(refused!(
+                "no container mounts {} any more",
+                copy.place.name()
+            )),
+        }
     }
 
     /// Says what is left to do when a way back did not end.
@@ -572,8 +764,8 @@ impl Session<'_> {
             String::new()
         };
         Problem::Attention(format!(
-            "{} could not be put back as it was: {problem}. {data}When the cause is gone, go on with: volumeback back {}",
-            self.app, self.app
+            "{} could not be put back as it was: {problem}. {data}volumeback close {} leaves everything as it is now. When the cause is gone, go on with: volumeback back {}",
+            self.app, self.app, self.app
         ))
     }
 }
@@ -581,13 +773,6 @@ impl Session<'_> {
 /// The volume that holds the reserved room of a moment.
 fn room_of(point: &Point) -> String {
     format!("volumeback-{}-{}-room", point.record.app, point.record.id)
-}
-
-/// Where to look when an application is back in place and does not run well.
-pub fn look_into(app: &str) -> String {
-    format!(
-        "docker compose --project-name {app} ps --all and docker compose --project-name {app} logs show why"
-    )
 }
 
 /// How long the application was down, as a sentence.
@@ -607,34 +792,6 @@ pub fn wanted(copy: &Copy) -> Wanted {
         place: copy.place.clone(),
         size,
         spots: copy.spots.clone(),
-    }
-}
-
-/// Where the data of a copy belongs now. An anonymous volume has another name
-/// in every new container, so the container is asked.
-fn target_of(copy: &Copy, app: &App) -> Outcome<Place> {
-    let mount_at = |container: &Container, destination: &str| {
-        let mut mounts = container.mounts.iter();
-        mounts
-            .find(|mount| mount.destination == destination)?
-            .place()
-    };
-    let found = copy.spots.iter().find_map(|spot| {
-        let mut containers = app.containers.iter();
-        let container =
-            containers.find(|c| c.service() == spot.service && c.number() == spot.number)?;
-        mount_at(container, &spot.destination)
-    });
-    match found {
-        Some(Place::Path(path)) if Place::Path(path.clone()) != copy.place => Err(refused!(
-            "the folder {} is mounted from {path} now",
-            copy.place.name()
-        )),
-        Some(place) => Ok(place),
-        None => Err(refused!(
-            "no container mounts {} any more",
-            copy.place.name()
-        )),
     }
 }
 
@@ -664,18 +821,17 @@ pub fn shorten(app: &str) -> String {
     app.chars().take(LONGEST_NAME).collect()
 }
 
-/// The versions of a moment, one per service.
+/// The images of a moment, each one once.
 pub fn versions(point: &Point) -> String {
-    let mut seen = BTreeSet::new();
-    let names: Vec<_> = point
-        .record
-        .was
-        .iter()
-        .filter(|was| seen.insert(&was.service))
-        .map(|was| match &was.version {
+    let mut names = Vec::new();
+    for was in &point.record.was {
+        let name = match &was.version {
             Some(version) => format!("{} ({version})", was.image),
             None => was.image.clone(),
-        })
-        .collect();
+        };
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
     list(&names)
 }

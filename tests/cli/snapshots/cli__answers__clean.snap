@@ -10,13 +10,14 @@ Arguments:
   <APPLICATION>  The name of the Compose project
 
 Options:
-      --all      Also remove the copy that volumeback back would use
+      --all      Also remove what volumeback back would use or has put aside
   -y, --yes      Remove without asking
       --dry-run  Show what would be removed
   -h, --help     Print help
 
 Removes the copies that volumeback made, and the names that kept their images.
-The copy that volumeback back would use stays, unless --all is said.
+The copy that volumeback back would use stays, and so does what going back put
+aside, unless --all is said.
 
 Example:
   volumeback clean nextcloud --yes

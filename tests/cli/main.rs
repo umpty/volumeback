@@ -3,6 +3,7 @@
 mod answers;
 mod back;
 mod databases;
+mod folders;
 mod interrupted;
 mod lab;
 mod list;

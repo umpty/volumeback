@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use crate::lab::{Lab, docker, has_docker};
 
+#[derive(Clone, Copy)]
 struct Database {
     image: &'static str,
     folder: &'static str,
@@ -56,7 +57,7 @@ fn is_asked() -> bool {
 
 /// Every row that the database confirmed before it was stopped comes back, in
 /// a database that starts and passes its own check.
-fn keeps_every_confirmed_row(name: &str, database: &Database) {
+fn keeps_every_confirmed_row(name: &str, database: &Database, is_folder: bool) {
     if !is_asked() {
         return;
     }
@@ -71,7 +72,7 @@ fn keeps_every_confirmed_row(name: &str, database: &Database) {
             ""
         };
         format!(
-            "services:\n  db:\n    image: {image}\n    cpus: 1\n    mem_limit: 1g\n    pids_limit: 200\n    environment: {settings}{command}\n    volumes: [data:{folder}]\n    \
+            "services:\n  db:\n    image: {image}\n    cpus: 1\n    mem_limit: 1g\n    pids_limit: 200\n    environment: {settings}{command}\n    volumes: [{source}:{folder}]\n    \
              healthcheck: {{test: \"{ready}\", interval: 1s, retries: 60}}\nvolumes: {{data: {{}}}}\n",
             settings = if database.settings.starts_with('{') {
                 database.settings.to_owned()
@@ -79,6 +80,7 @@ fn keeps_every_confirmed_row(name: &str, database: &Database) {
                 format!("{{{}}}", database.settings)
             },
             folder = database.folder,
+            source = if is_folder { "./files" } else { "data" },
             ready = database.ready.replace('$', "$$").replace('"', "\\\"")
         )
     };
@@ -103,7 +105,8 @@ fn keeps_every_confirmed_row(name: &str, database: &Database) {
         thread::sleep(Duration::from_millis(100));
     }
     lab.compose_file(&file(&other));
-    let answer = lab.update(&["--check", "exit 1", "--timeout", "15s"]);
+    let copies: &[&str] = if is_folder { &["--copy", "files"] } else { &[] };
+    let answer = lab.update(&[copies, &["--check", "exit 1", "--timeout", "15s"]].concat());
     writer.wait().unwrap();
     assert_eq!(answer.code, Some(1), "{answer:?}");
     assert!(!answer.err.contains("was killed"), "{answer:?}");
@@ -118,7 +121,7 @@ fn keeps_every_confirmed_row(name: &str, database: &Database) {
     assert!(read >= highest(), "{read} of {}", highest());
 
     // A trial copies the files of a running database.
-    let answer = lab.run(&lab.fast("try", &["--timeout", "90s"]));
+    let answer = lab.run(&lab.fast("try", &[copies, &["--timeout", "90s"]].concat()));
     assert_eq!(answer.code, Some(0), "{answer:?}");
     lab.compose(&["down", "--volumes"]);
     docker(&["rmi", &other]);
@@ -126,22 +129,27 @@ fn keeps_every_confirmed_row(name: &str, database: &Database) {
 
 #[test]
 fn postgres() {
-    keeps_every_confirmed_row("postgres", &POSTGRES);
+    keeps_every_confirmed_row("postgres", &POSTGRES, false);
+}
+
+#[test]
+fn postgres_in_a_folder() {
+    keeps_every_confirmed_row("folder", &POSTGRES, true);
 }
 
 #[test]
 fn mysql() {
-    keeps_every_confirmed_row("mysql", &MYSQL);
+    keeps_every_confirmed_row("mysql", &MYSQL, false);
 }
 
 #[test]
 fn mariadb() {
-    keeps_every_confirmed_row("mariadb", &MARIADB);
+    keeps_every_confirmed_row("mariadb", &MARIADB, false);
 }
 
 #[test]
 fn redis() {
-    keeps_every_confirmed_row("redis", &REDIS);
+    keeps_every_confirmed_row("redis", &REDIS, false);
 }
 
 #[test]

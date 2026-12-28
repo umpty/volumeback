@@ -222,3 +222,26 @@ fn a_copy_that_lost_something_is_noticed() {
     assert_eq!(lab.fingerprint("data"), before);
     assert_eq!(lab.leftovers(), Vec::<String>::new());
 }
+
+#[test]
+fn nothing_inside_a_copied_folder_can_be_left_out() {
+    if !has_docker() {
+        return;
+    }
+    let lab = Lab::new("inside");
+    std::fs::create_dir_all(lab.path("data/photos")).unwrap();
+    let file = |version: &str| {
+        Lab::plain(version).replace("[data:/data]", "[./data:/data, ./data/photos:/photos]")
+    };
+    lab.compose_file(&file("1"));
+    lab.up();
+    let started = lab.inspect("web", "{{.State.StartedAt}}");
+    lab.compose_file(&file("3"));
+    let answer = lab.update(&["--copy", "data", "--skip", "data/photos"]);
+    assert_eq!(answer.code, Some(1), "{answer:?}");
+    assert!(
+        answer.err.contains("so it cannot be left out"),
+        "{answer:?}"
+    );
+    assert_eq!(lab.inspect("web", "{{.State.StartedAt}}"), started);
+}

@@ -16,6 +16,8 @@ if [ ! -f "$schema" ]; then
   mkfifo /data/pipe
   touch -d '2001-02-03 04:05:06' /data/row5 /data/deep
   truncate -s 50M /data/holes
+  setfattr -n user.note -v precious /data/row6 2> /dev/null
+  setfacl -m u:1234:r /data/row8 2> /dev/null
   echo "$VERSION" > "$schema"
 fi
 found=$(cat "$schema")
@@ -27,6 +29,8 @@ if [ "$found" -lt "$VERSION" ]; then
   rm -f /data/row1 /data/second
   echo migrated >> /data/row2
   chmod 600 /data/row4
+  setfattr -x user.note /data/row6 2> /dev/null
+  setfacl -b /data/row8 2> /dev/null
   echo "$VERSION" > "$schema"
 fi
 if [ "$BROKEN" = full ]; then
