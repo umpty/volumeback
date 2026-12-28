@@ -60,6 +60,8 @@ One command installs and updates it on Linux and macOS, with the umpty installer
 
 ## Budgets
 
+Measured on a worker of GitHub, which the prove workflow does every week. On 2026-12-28 the start took 1 ms and the update 7 to 9 s.
+
 | Budget | Target | Measured by |
 |---|---|---|
 | Start, 99th percentile of 200 runs of `--version` | under 50 ms | `cargo bench` |

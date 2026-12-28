@@ -88,7 +88,7 @@ The exit code is 0 when the new version runs, 1 when the old one runs with its d
 
 ### What to know
 
-- The application is down while its data is copied and read twice.
+- The application is down while its data is copied and read twice. With 1 GB in 1000 files that was 7 to 9 seconds on a worker of GitHub, where `docker compose stop` and `up` alone take 6.
 - The copies are on the same disk. They are a way back, not a backup. During an update they need their size and 128 MB more.
 - What a container wrote outside every volume is lost with any update. A note says when there is such a file.
 - Files that are mounted read-only, such as a configuration, are not kept. Put the old one back yourself when you changed it.
