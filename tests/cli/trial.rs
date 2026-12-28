@@ -152,6 +152,8 @@ fn refuses_what_cannot_be_kept_apart() {
         ("privileged: true".to_owned(), "privileged"),
         ("cap_add: [NET_ADMIN]".to_owned(), "cap_add"),
         ("pid: host".to_owned(), "pid host"),
+        ("ipc: host".to_owned(), "ipc host"),
+        ("uts: host".to_owned(), "uts host"),
         (
             "volumes: [/var/run/docker.sock:/var/run/docker.sock]".to_owned(),
             "docker.sock",

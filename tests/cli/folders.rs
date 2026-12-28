@@ -55,7 +55,7 @@ fn a_folder_comes_back_as_it_was() {
 
 /// Programs that a file system without owners and modes would look like.
 const FORGETFUL: &str = "RUN mv /bin/cp /bin/cp.real && mv /usr/bin/perl /usr/bin/perl.real \\
-  && printf '#!/bin/sh\\n/bin/cp.real \"$@\"\\nfor last; do :; done\\nfind \"$last\" -name row7 -exec chmod 777 {} +\\n' > /bin/cp \\
+  && printf '#!/bin/sh\\n/bin/cp.real \"$@\"\\nfor last; do :; done\\ncase \"$last\" in /tmp/*) ;; *) find \"$last\" -name row7 -exec chmod 777 {} + ;; esac\\n' > /bin/cp \\
   && printf '#!/bin/sh\\n' > /usr/bin/perl && chmod +x /bin/cp /usr/bin/perl";
 /// Loses a file.
 const LOSSY: &str = "RUN mv /bin/cp /bin/cp.real \\
